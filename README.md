@@ -1,0 +1,129 @@
+# fs2004-mcp
+
+Ponte MCP entre o Claude e o **Flight Simulator 2004**. O Claude lê os instrumentos, mexe no piloto automático e nos comandos, e pousa o avião.
+
+> **Só para simulador.** Nada aqui serve para aviação real.
+
+## Como funciona
+
+```
+Claude  <-- MCP (stdio) -->  fs04_mcp.py  <-- IPC -->  FSUIPC 3  <-->  FS2004
+```
+
+O script fala direto com o FSUIPC pelo protocolo IPC dele (memória compartilhada + mensagem de janela), sem DLL extra. A única dependência Python é o pacote `mcp`.
+
+## O que precisa
+
+| Dependência | Para quê | Onde pegar |
+|---|---|---|
+| Windows e Flight Simulator 2004 (FS9) | O simulador | Sua cópia |
+| FSUIPC 3 (`FSUIPC.dll`) | Porta de entrada para o simulador | [fsuipc.com](https://fsuipc.com/downloadspage/), seção do FS2004 |
+| MakeRunways (`MakeRwys.exe`) | Gera o `r5.csv` com as pistas do seu simulador | [fsuipc.com](https://fsuipc.com/downloadspage/) |
+| Python 3.10 ou mais novo | Roda a ponte | [python.org](https://www.python.org/downloads/) |
+| Claude Desktop | Ou outro cliente MCP que rode servidor local | [claude.ai](https://claude.ai/download) |
+
+O pacote Python `mcp` é instalado pelo `instalar.bat`.
+
+Nada de terceiros vem neste repositório: baixe cada um da página do autor. O projeto foi desenvolvido com o FSUIPC 3.999z9b. FSUIPC 4 em diante é para simuladores mais novos e não serve no FS2004.
+
+## Instalação
+
+1. **FSUIPC:** com o simulador fechado, copie `FSUIPC.dll` para a pasta `Modules` do FS2004. Abra o simulador e confira se o FSUIPC aparece no menu de módulos. O registro gratuito está na página de download.
+2. **Pistas:** copie `MakeRwys.exe` para a pasta principal do FS2004 e execute. Ele cria o `r5.csv` ali mesmo. No Windows 10 ou 11 use a versão atual; em Windows mais antigo, a 4.70. Rode de novo sempre que instalar cenário.
+3. **Ponte:** baixe este repositório e rode `instalar.bat`. Ele cria o `.venv` e instala o `mcp`.
+4. Abra o FS2004 com um voo carregado e rode `teste.bat`. Tem que aparecer o estado do avião.
+5. Adicione o servidor na configuração do Claude Desktop, trocando o caminho pelo seu:
+
+```json
+{
+  "mcpServers": {
+    "fs04": {
+      "command": "C:\\caminho\\fs04\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\caminho\\fs04\\fs04_mcp.py"]
+    }
+  }
+}
+```
+
+6. Reinicie o Claude Desktop.
+
+## Ferramentas
+
+| Ferramenta | O que faz |
+|---|---|
+| `estado` | Posição, altitude, proa, velocidades, comandos, AP, rádios e meteo |
+| `piloto_automatico` | Liga e desliga modos e ajusta proa, altitude, razão e velocidade |
+| `comandos` | Manete, flaps, trem, freio, profundor, aileron, leme e compensador |
+| `pulso` | Aplica um comando por alguns segundos e volta ao neutro |
+| `radios` | COM1, NAV1 e transponder |
+| `pausa` | Pausa e despausa |
+| `velocidade_simulacao` | Velocidade do simulador, até 16x |
+| `final` | Distância, desvio lateral e altura em relação à rampa |
+| `pousar` | Pouso automático: eixo, rampa, velocidade, arredondamento e freio |
+| `pousar_situacao` | Acompanha o pouso em andamento |
+| `pousar_cancelar` | Interrompe o pouso |
+| `rolagem` | Só o arredondamento, o toque e a frenagem |
+| `ler_offset` / `escrever_offset` | Acesso cru aos offsets do FSUIPC |
+
+## Jeitos de pousar
+
+- **Manual:** quem pilota é o Claude, não a pessoa. Ele lê `estado` e `final` e vai corrigindo a cada chamada, com `rolagem` no fim.
+- **Piloto automático:** a ferramenta `pousar` faz as correções sozinha, sem esperar o Claude a cada ajuste.
+
+## Pouso automático
+
+`pousar` corrige a trajetória cerca de 4 vezes por segundo. Para chamar:
+
+- piloto automático ligado e avião no ar
+- até uns 15 nm da pista, com menos de 2 km de desvio
+- proa a menos de 40 graus do rumo da pista
+- trem e flaps por conta de quem chama
+
+A cabeceira (latitude, longitude, rumo verdadeiro, elevação e comprimento) tem que vir dos dados do próprio simulador, porque as pistas do FS2004 podem não bater com as atuais. Aqui eles saem do `r5.csv`, gerado pelo MakeRunways a partir da sua instalação.
+
+### Lendo o `r5.csv`
+
+A ponte não abre o `r5.csv` sozinha: o Claude, ou você, procura a pista no arquivo e passa os valores para a ferramenta. Colunas usadas:
+
+| Coluna | Conteúdo |
+|---|---|
+| 1 e 2 | Código ICAO e pista |
+| 3 e 4 | Latitude e longitude da cabeceira |
+| 5 | Elevação (ft) |
+| 6 | Rumo **magnético** |
+| 7 | Comprimento (ft) |
+| 10 | Declinação magnética |
+
+`final`, `rolagem` e `pousar` pedem o rumo **verdadeiro**: some a coluna 6 com a coluna 10, respeitando o sinal.
+
+### Arremetida
+
+Por padrão o `pousar` arremete se a aproximação ficar instável. Desligar o piloto automático devolve o comando ao piloto.
+
+## Por que esses números
+
+Os valores do pouso vieram de voo, não de manual. No diário são 13 voos entre 20 e 22/12/2026: 7 terminaram na pista e 6 fora dela.
+
+| O que deu errado | O que mudou no código |
+|---|---|
+| Volta Redonda → Salvador: ~71 m à direita, com dados de pista atuais | Os dados passaram a vir do próprio FS9 (MakeRunways, `r5.csv`) |
+| Campina Grande → Lençóis: pião na rolagem, porque a ponte só mexia no motor 1 | `comandos` move as manetes dos 4 motores juntas |
+| Mesmo voo: desvio arredondado em milhas escondia o erro | `final` mostra o desvio lateral em metros |
+| Santa Cruz → Recife: tocou a 3 m do eixo e saiu ~28 m à esquerda na frenagem; o AP não segura a proa no chão | Nasceu a `rolagem`, que segura o eixo com o leme |
+| Recife → Campina Grande: parou ~300 m além do fim da pista | Freio calculado pela pista que sobra, spoilers e nariz alinhado ainda no ar |
+| Marselha → Roma: motor cortado a 143 ft, tocou ~3 m antes da cabeceira | Mira 300 m dentro da pista, arredondamento a 35 ft e corte só abaixo de 20 ft, já sobre a pista |
+| Brasília → Campina Grande, Legacy: o painel trocou o alvo de velocidade para Mach | O pouso automático manda o equivalente em Mach quando o painel ignora o valor em nós |
+
+O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
+
+| | 21/12 | 22/12 |
+|---|---|---|
+| Resultado | Fora da pista | Na pista |
+| Onde parou | ~300 m além do fim | 561 m antes do fim |
+
+## Cuidados
+
+- Não cancele o pouso abaixo de 100 ft: na fase final o cancelamento zera as manetes. Deixe terminar ou assuma antes.
+- Joystick conectado pode brigar com os eixos.
+- `escrever_offset` escreve em qualquer offset, sem validar. Offset errado pode travar o simulador.
+- O comportamento muda de avião para avião.

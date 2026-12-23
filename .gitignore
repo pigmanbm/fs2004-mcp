@@ -1,0 +1,14 @@
+# Ambiente Python
+.venv/
+__pycache__/
+*.pyc
+
+# Copias antigas (o git ja guarda o historico)
+*_backup_*.py
+
+# Paineis de terceiros: nao redistribuir
+avioes_prontos/
+
+# Diversos
+*.log
+.env

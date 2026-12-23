@@ -1,0 +1,727 @@
+"""
+fs04 MCP - ponte entre o Claude e o Flight Simulator 2004 via FSUIPC3.
+
+Fala direto com o FSUIPC pelo protocolo IPC dele (memoria compartilhada +
+mensagem de janela), sem DLL externa. So precisa do pacote `mcp`.
+
+Uso:
+  python fs04_mcp.py           -> roda como servidor MCP (stdio), pro Claude
+  python fs04_mcp.py --teste   -> le o estado do aviao uma vez e imprime
+"""
+import ctypes
+import json
+import os
+import math
+import struct
+import sys
+import threading
+import time
+from ctypes import wintypes
+
+# --------------------------------------------------------------------------
+# Win32
+# --------------------------------------------------------------------------
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.FindWindowW.restype = wintypes.HWND
+user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+user32.RegisterWindowMessageW.restype = wintypes.UINT
+user32.SendMessageTimeoutW.argtypes = [
+    wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+    wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
+]
+user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+
+kernel32.GlobalAddAtomW.argtypes = [wintypes.LPCWSTR]
+kernel32.GlobalAddAtomW.restype = wintypes.ATOM
+kernel32.GlobalDeleteAtom.argtypes = [wintypes.ATOM]
+kernel32.GlobalDeleteAtom.restype = wintypes.ATOM
+kernel32.CreateFileMappingW.argtypes = [
+    wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+    wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR,
+]
+kernel32.CreateFileMappingW.restype = wintypes.HANDLE
+kernel32.MapViewOfFile.argtypes = [
+    wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t,
+]
+kernel32.MapViewOfFile.restype = ctypes.c_void_p
+kernel32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+PAGE_READWRITE = 0x04
+FILE_MAP_WRITE = 0x02
+SMTO_BLOCK = 0x01
+MAX_SIZE = 0x7F00
+
+FS6IPC_READ = 1
+FS6IPC_WRITE = 2
+FS6IPC_SUCCESS = 1
+
+
+class FSUIPC:
+    """Cliente minimo do protocolo IPC do FSUIPC (o mesmo do SDK em C)."""
+
+    _counter = 0
+
+    def __init__(self):
+        self.hwnd = None
+        self.hmap = None
+        self.view = None
+        self.atom = 0
+        self.msg = 0
+        self.lock = threading.Lock()
+
+    def _open(self):
+        if self.hwnd:
+            return
+        hwnd = user32.FindWindowW("UIPCMAIN", None) or user32.FindWindowW("FS98MAIN", None)
+        if not hwnd:
+            raise RuntimeError("FS2004/FSUIPC nao encontrado. O simulador esta aberto com um voo carregado?")
+        self.msg = user32.RegisterWindowMessageW("FsasmLib:IPC")
+        FSUIPC._counter += 1
+        name = "FsasmLib:IPC:%X:%X" % (os.getpid(), FSUIPC._counter)
+        self.atom = kernel32.GlobalAddAtomW(name)
+        self.hmap = kernel32.CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, MAX_SIZE + 256, name)
+        if not self.hmap:
+            self._close()
+            raise RuntimeError("Falha ao criar memoria compartilhada (erro %d)" % ctypes.get_last_error())
+        self.view = kernel32.MapViewOfFile(self.hmap, FILE_MAP_WRITE, 0, 0, 0)
+        if not self.view:
+            self._close()
+            raise RuntimeError("Falha ao mapear memoria compartilhada (erro %d)" % ctypes.get_last_error())
+        self.hwnd = hwnd
+
+    def _close(self):
+        if self.view:
+            kernel32.UnmapViewOfFile(self.view)
+        if self.hmap:
+            kernel32.CloseHandle(self.hmap)
+        if self.atom:
+            kernel32.GlobalDeleteAtom(self.atom)
+        self.hwnd = self.hmap = self.view = None
+        self.atom = 0
+
+    def process(self, reads=(), writes=()):
+        """reads: [(offset, tamanho)], writes: [(offset, bytes)]. Devolve lista de bytes lidos."""
+        with self.lock:
+            self._open()
+            buf = bytearray()
+            for off, data in writes:
+                buf += struct.pack("<III", FS6IPC_WRITE, off, len(data)) + bytes(data)
+            positions = []
+            for off, size in reads:
+                buf += struct.pack("<IIII", FS6IPC_READ, off, size, 0)
+                positions.append((len(buf), size))
+                buf += bytes(size)
+            buf += struct.pack("<I", 0)
+            if len(buf) > MAX_SIZE:
+                raise RuntimeError("Pedido grande demais para o FSUIPC")
+            ctypes.memmove(self.view, bytes(buf), len(buf))
+            res = ctypes.c_size_t(0)
+            ok = user32.SendMessageTimeoutW(self.hwnd, self.msg, self.atom, 0, SMTO_BLOCK, 2000, ctypes.byref(res))
+            if not ok or res.value != FS6IPC_SUCCESS:
+                self._close()
+                raise RuntimeError("FSUIPC nao respondeu (simulador fechado, travado ou em menu?)")
+            out = ctypes.string_at(self.view, len(buf))
+            return [out[p:p + s] for p, s in positions]
+
+
+fs = FSUIPC()
+
+# --------------------------------------------------------------------------
+# Offsets (FSUIPC Programmer's Guide, FS2004)
+# --------------------------------------------------------------------------
+STATE_OFFSETS = [
+    ("lat", 0x0560, "<q"), ("lon", 0x0568, "<q"), ("alt", 0x0570, "<q"),
+    ("pitch", 0x0578, "<i"), ("bank", 0x057C, "<i"), ("hdg", 0x0580, "<I"),
+    ("magvar", 0x02A0, "<h"), ("gs", 0x02B4, "<i"), ("tas", 0x02B8, "<i"),
+    ("ias", 0x02BC, "<i"), ("vs", 0x02C8, "<i"), ("ground", 0x0020, "<i"),
+    ("onground", 0x0366, "<H"), ("stall", 0x036C, "<B"), ("overspeed", 0x036D, "<B"),
+    ("paused", 0x0264, "<H"), ("crashed", 0x0840, "<H"),
+    ("throttle", 0x088C, "<h"), ("flaps", 0x0BDC, "<I"), ("gear", 0x0BE8, "<I"),
+    ("pbrake", 0x0BC8, "<H"), ("elev", 0x0BB2, "<h"), ("ail", 0x0BB6, "<h"),
+    ("rud", 0x0BBA, "<h"), ("trim", 0x0BC0, "<h"),
+    ("ap_master", 0x07BC, "<I"), ("ap_nav", 0x07C4, "<I"), ("ap_hdg", 0x07C8, "<I"),
+    ("ap_hdg_val", 0x07CC, "<H"), ("ap_alt", 0x07D0, "<I"), ("ap_alt_val", 0x07D4, "<I"),
+    ("ap_spd", 0x07DC, "<I"), ("ap_spd_val", 0x07E2, "<H"), ("ap_vs_val", 0x07F2, "<h"),
+    ("ap_apr", 0x0800, "<I"), ("ap_yd", 0x0808, "<I"),
+    ("com1", 0x034E, "<H"), ("nav1", 0x0350, "<H"), ("xpdr", 0x0354, "<H"),
+    ("wind_kt", 0x0E90, "<H"), ("wind_dir", 0x0E92, "<H"), ("qnh", 0x0330, "<H"),
+]
+TITLE_OFFSET = (0x3D00, 256)
+
+# Sinais dos comandos de voo - CALIBRAR no primeiro teste (podem estar invertidos)
+ELEVATOR_SIGN = 1    # +1 no tool = puxar (calibrado no 1o voo)
+AILERON_SIGN = 1     # +1 no tool = rolar pra direita
+RUDDER_SIGN = 1      # +1 no tool = pedal direito
+
+M2FT = 3.280839895
+MS2KT = 1.943844492
+
+
+def bcd_to_freq(v):
+    return round(100 + int("%04X" % v) / 100, 2)
+
+
+def freq_to_bcd(f):
+    d = round((f - 100) * 100)
+    if not 0 <= d <= 9999:
+        raise ValueError("Frequencia fora da faixa 100.00-199.99")
+    return int("%04d" % d, 16)
+
+
+def _w(off, fmt, value):
+    return (off, struct.pack(fmt, value))
+
+
+def _clamp(x, lo=-1.0, hi=1.0):
+    return max(lo, min(hi, float(x)))
+
+
+def read_state():
+    reads = [(off, struct.calcsize(fmt)) for _, off, fmt in STATE_OFFSETS] + [TITLE_OFFSET]
+    raw = fs.process(reads=reads)
+    v = {name: struct.unpack(fmt, raw[i])[0] for i, (name, _, fmt) in enumerate(STATE_OFFSETS)}
+    title = raw[-1].split(b"\0", 1)[0].decode("latin-1", "replace")
+
+    alt_m = v["alt"] / 2**32
+    ground_m = v["ground"] / 256
+    hdg_true = v["hdg"] * 360 / 2**32
+    magvar = v["magvar"] * 360 / 65536
+    return {
+        "aviao": title,
+        "pausado": bool(v["paused"]),
+        "no_chao": bool(v["onground"]),
+        "crash": bool(v["crashed"]),
+        "posicao": {
+            "lat": round(v["lat"] * 90 / (10001750 * 2**32), 6),
+            "lon": round(v["lon"] * 360 / 2**64, 6),
+        },
+        "altitude_ft": round(alt_m * M2FT),
+        "altura_agl_ft": round((alt_m - ground_m) * M2FT),
+        "proa_mag": round((hdg_true - magvar) % 360, 1),
+        "proa_verdadeira": round(hdg_true % 360, 1),
+        "arfagem_graus": round(-v["pitch"] * 360 / 2**32, 1),   # + nariz pra cima
+        "inclinacao_graus": round(-v["bank"] * 360 / 2**32, 1),  # + asa direita baixa
+        "ias_kt": round(v["ias"] / 128, 1),
+        "tas_kt": round(v["tas"] / 128, 1),
+        "gs_kt": round(v["gs"] / 65536 * MS2KT, 1),
+        "vs_fpm": round(v["vs"] / 256 * M2FT * 60),
+        "alarmes": {"estol": bool(v["stall"]), "sobrevelocidade": bool(v["overspeed"])},
+        "comandos": {
+            "manete": round(v["throttle"] / 16384, 2),
+            "flaps": round(v["flaps"] / 16383, 2),
+            "trem": "baixado" if v["gear"] > 8000 else "recolhido",
+            "freio_estacionamento": v["pbrake"] > 0,
+            "profundor": round(ELEVATOR_SIGN * v["elev"] / 16383, 2),
+            "aileron": round(AILERON_SIGN * v["ail"] / 16383, 2),
+            "leme": round(RUDDER_SIGN * v["rud"] / 16383, 2),
+            "compensador": round(v["trim"] / 16383, 2),
+        },
+        "piloto_automatico": {
+            "master": bool(v["ap_master"]),
+            "hdg_hold": bool(v["ap_hdg"]),
+            "alt_hold": bool(v["ap_alt"]),
+            "spd_hold": bool(v["ap_spd"]),
+            "nav_hold": bool(v["ap_nav"]),
+            "apr_hold": bool(v["ap_apr"]),
+            "yaw_damper": bool(v["ap_yd"]),
+            "proa": round(v["ap_hdg_val"] * 360 / 65536),
+            "altitude_ft": round(v["ap_alt_val"] / 65536 * M2FT),
+            "vs_fpm": v["ap_vs_val"],
+            "velocidade_kt": v["ap_spd_val"],
+        },
+        "radios": {
+            "com1": bcd_to_freq(v["com1"]),
+            "nav1": bcd_to_freq(v["nav1"]),
+            "xpdr": "%04X" % v["xpdr"],
+        },
+        "meteo": {
+            "vento_dir": round(v["wind_dir"] * 360 / 65536),
+            "vento_kt": v["wind_kt"],
+            "qnh_hpa": round(v["qnh"] / 16, 1),
+        },
+    }
+
+
+# --------------------------------------------------------------------------
+# MCP
+# --------------------------------------------------------------------------
+def build_server():
+    try:  # mcp 2.x
+        from mcp.server.mcpserver import MCPServer as FastMCP
+    except ImportError:  # mcp 1.x
+        from mcp.server.fastmcp import FastMCP
+
+    mcp = FastMCP("fs04")
+
+    @mcp.tool()
+    def estado() -> dict:
+        """Le o estado completo do aviao no FS2004: posicao, altitude, proa, atitude,
+        velocidades, comandos, piloto automatico, radios e meteo."""
+        return read_state()
+
+    @mcp.tool()
+    def piloto_automatico(
+        master: bool | None = None,
+        proa_hold: bool | None = None,
+        altitude_hold: bool | None = None,
+        velocidade_hold: bool | None = None,
+        nav_hold: bool | None = None,
+        apr_hold: bool | None = None,
+        yaw_damper: bool | None = None,
+        proa: float | None = None,
+        altitude_ft: float | None = None,
+        vs_fpm: int | None = None,
+        velocidade_kt: int | None = None,
+    ) -> dict:
+        """Ajusta o piloto automatico. So muda o que for passado. Proa magnetica em graus.
+        Devolve o estado atualizado."""
+        w = []
+        flags = [(master, 0x07BC), (proa_hold, 0x07C8), (altitude_hold, 0x07D0),
+                 (velocidade_hold, 0x07DC), (nav_hold, 0x07C4), (apr_hold, 0x0800),
+                 (yaw_damper, 0x0808)]
+        # valores antes dos modos, pra nao engatar com alvo velho
+        if proa is not None:
+            w.append(_w(0x07CC, "<H", int(round((proa % 360) / 360 * 65536)) % 65536))
+        if altitude_ft is not None:
+            w.append(_w(0x07D4, "<I", int(round(altitude_ft / M2FT * 65536))))
+        if vs_fpm is not None:
+            w.append(_w(0x07F2, "<h", int(vs_fpm)))
+        if velocidade_kt is not None:
+            w.append(_w(0x07E2, "<H", int(velocidade_kt)))
+        for val, off in flags:
+            if val is not None:
+                w.append(_w(off, "<I", 1 if val else 0))
+        if w:
+            fs.process(writes=w)
+            time.sleep(0.4)  # FS aplica a escrita no ciclo seguinte
+        return read_state()
+
+    @mcp.tool()
+    def comandos(
+        manete: float | None = None,
+        flaps: float | None = None,
+        trem: str | None = None,
+        freio_estacionamento: bool | None = None,
+        profundor: float | None = None,
+        aileron: float | None = None,
+        leme: float | None = None,
+        compensador: float | None = None,
+    ) -> dict:
+        """Mexe nos comandos. manete e flaps de 0 a 1; trem 'baixo' ou 'cima';
+        profundor (+ puxa), aileron (+ direita), leme (+ direita) e compensador de -1 a 1.
+        Comandos de voo ficam na posicao ate serem mudados de novo.
+        Atencao: joystick conectado pode sobrescrever os eixos."""
+        w = []
+        if manete is not None:
+            t = int(_clamp(manete, 0, 1) * 16384)
+            # todos os motores juntos (1..4), senao o bimotor roda feito piao
+            for off in (0x088C, 0x0924, 0x09BC, 0x0A54):
+                w.append(_w(off, "<h", t))
+        if flaps is not None:
+            w.append(_w(0x0BDC, "<I", int(_clamp(flaps, 0, 1) * 16383)))
+        if trem is not None:
+            down = trem.lower().strip() in ("baixo", "baixado", "down", "embaixo")
+            w.append(_w(0x0BE8, "<I", 16383 if down else 0))
+        if freio_estacionamento is not None:
+            w.append(_w(0x0BC8, "<H", 32767 if freio_estacionamento else 0))
+        if profundor is not None:
+            w.append(_w(0x0BB2, "<h", int(ELEVATOR_SIGN * _clamp(profundor) * 16383)))
+        if aileron is not None:
+            w.append(_w(0x0BB6, "<h", int(AILERON_SIGN * _clamp(aileron) * 16383)))
+        if leme is not None:
+            w.append(_w(0x0BBA, "<h", int(RUDDER_SIGN * _clamp(leme) * 16383)))
+        if compensador is not None:
+            w.append(_w(0x0BC0, "<h", int(_clamp(compensador) * 16383)))
+        if w:
+            fs.process(writes=w)
+            time.sleep(0.4)  # FS aplica a escrita no ciclo seguinte
+        return read_state()
+
+    @mcp.tool()
+    def pulso(profundor: float = 0, aileron: float = 0, leme: float = 0, segundos: float = 1.0) -> dict:
+        """Aplica profundor/aileron/leme por alguns segundos (max 10) e volta ao neutro.
+        Pra pilotar 'na mao' sem deixar comando preso. Devolve o estado ao final."""
+        segundos = _clamp(segundos, 0.1, 10)
+        fs.process(writes=[
+            _w(0x0BB2, "<h", int(ELEVATOR_SIGN * _clamp(profundor) * 16383)),
+            _w(0x0BB6, "<h", int(AILERON_SIGN * _clamp(aileron) * 16383)),
+            _w(0x0BBA, "<h", int(RUDDER_SIGN * _clamp(leme) * 16383)),
+        ])
+        time.sleep(segundos)
+        fs.process(writes=[_w(0x0BB2, "<h", 0), _w(0x0BB6, "<h", 0), _w(0x0BBA, "<h", 0)])
+        return read_state()
+
+    @mcp.tool()
+    def radios(com1: float | None = None, nav1: float | None = None, xpdr: str | None = None) -> dict:
+        """Sintoniza COM1/NAV1 (ex.: 118.10, 110.50) e transponder (ex.: '7000')."""
+        w = []
+        if com1 is not None:
+            w.append(_w(0x034E, "<H", freq_to_bcd(com1)))
+        if nav1 is not None:
+            w.append(_w(0x0350, "<H", freq_to_bcd(nav1)))
+        if xpdr is not None:
+            code = xpdr.strip()
+            if len(code) != 4 or any(c not in "01234567" for c in code):
+                raise ValueError("Transponder: 4 digitos de 0 a 7")
+            w.append(_w(0x0354, "<H", int(code, 16)))
+        if w:
+            fs.process(writes=w)
+            time.sleep(0.4)  # FS aplica a escrita no ciclo seguinte
+        return read_state()["radios"]
+
+    @mcp.tool()
+    def pausa(pausar: bool) -> dict:
+        """Pausa ou despausa o simulador."""
+        fs.process(writes=[_w(0x0262, "<H", 1 if pausar else 0)])
+        return {"pausado": pausar}
+
+    @mcp.tool()
+    def velocidade_simulacao(multiplicador: float) -> dict:
+        """Muda a velocidade do simulador: 1, 2, 4, 8 ou 16 (x)."""
+        m = _clamp(multiplicador, 0.25, 16)
+        fs.process(writes=[_w(0x0C1A, "<H", int(round(m * 256)))])
+        return {"velocidade_x": m}
+
+    @mcp.tool()
+    def final(lat_cabeceira: float, lon_cabeceira: float, rumo_verdadeiro: float,
+              elevacao_ft: float, rampa_graus: float = 3.0,
+              mira_m: float = 300.0) -> dict:
+        """Situacao na final de uma pista (dados da cabeceira tirados do r5.csv).
+        Devolve distancia ate a cabeceira (nm, + antes dela), desvio lateral em METROS
+        (+ = a direita do eixo, olhando pra pista), altura em relacao a rampa (ft,
+        + = acima) e o rumo magnetico ate a cabeceira. Hora do simulador incluida.
+        A rampa mira mira_m metros DENTRO da pista (300 = cruza a cabeceira a ~50 ft)."""
+        st = read_state()
+        lat, lon = st["posicao"]["lat"], st["posicao"]["lon"]
+        dy = (lat - lat_cabeceira) * 60
+        dx = (lon - lon_cabeceira) * 60 * math.cos(math.radians((lat + lat_cabeceira) / 2))
+        ux, uy = math.sin(math.radians(rumo_verdadeiro)), math.cos(math.radians(rumo_verdadeiro))
+        along = -(dx * ux + dy * uy)
+        cross_m = (dx * uy - dy * ux) * 1852
+        rampa = elevacao_ft + (along + mira_m / 1852.0) * 6076.1 * math.tan(math.radians(rampa_graus))
+        brg_t = math.degrees(math.atan2(-dx, -dy)) % 360
+        magvar = st.get("magvar", None)
+        hh, mm = fs.process(reads=[(0x0238, 2)])[0]
+        return {
+            "dist_cabeceira_nm": round(along, 2),
+            "desvio_lateral_m": round(cross_m),
+            "altitude_ft": st["altitude_ft"],
+            "rampa_ft": round(rampa),
+            "acima_da_rampa_ft": round(st["altitude_ft"] - rampa),
+            "rumo_ate_cabeceira_verdadeiro": round(brg_t),
+            "proa_mag": st["proa_mag"], "proa_verdadeira": st["proa_verdadeira"],
+            "gs_kt": st["gs_kt"], "vs_fpm": st["vs_fpm"],
+            "hora_simulador": "%02d:%02d" % (hh, mm),
+        }
+
+    @mcp.tool()
+    def rolagem(lat_cabeceira: float, lon_cabeceira: float, rumo_verdadeiro: float,
+                frear: bool = True, ate_kt: float = 8.0, max_segundos: float = 90.0,
+                comprimento_ft: float | None = None, reverso: bool = False) -> dict:
+        """Chamar na final curta (150-50 ft), com o AP descendo e velocidade_hold LIGADO:
+        no ar mantem a potencia, arredonda (-300 fpm) a 35 ft e so corta a manete
+        abaixo de 20 ft e ja sobre a pista; alinha o nariz com o leme. No chao segura o eixo, abre spoilers e freia.
+        comprimento_ft (comprimento da pista) liga o modo pista curta: o freio vai
+        na forca que a pista que sobra exige (ate 100%), sem rampa lenta.
+        Sem comprimento_ft: freio progressivo ate 70%, como antes.
+        reverso=True usa o reverso dos motores no chao acima de 60 kt.
+        Devolve desvios (m), onde parou e quanto sobrou de pista."""
+        return _rolagem(lat_cabeceira, lon_cabeceira, rumo_verdadeiro, frear, ate_kt,
+                        max_segundos, comprimento_ft, reverso)
+
+    def _rolagem(lat_cabeceira, lon_cabeceira, rumo_verdadeiro, frear=True, ate_kt=8.0,
+                 max_segundos=90.0, comprimento_ft=None, reverso=False, parar=None):
+        t0 = time.time()
+        log = []
+        manete_zero = [_w(0x07DC, "<I", 0)]   # desliga o autothrottle junto
+        manete_zero += [_w(off, "<h", 0) for off in (0x088C, 0x0924, 0x09BC, 0x0A54)]
+        cortou = arredondou = False
+        corte_agl = None
+        ux, uy = math.sin(math.radians(rumo_verdadeiro)), math.cos(math.radians(rumo_verdadeiro))
+        brk = 0.0
+        toque_m = None
+        along_m = 0.0
+        rev_ligado = False
+        while time.time() - t0 < _clamp(max_segundos, 5, 180):
+            if parar is not None and parar.is_set():
+                break
+            st = read_state()
+            if st["pausado"]:
+                time.sleep(0.5)
+                continue
+            lat, lon = st["posicao"]["lat"], st["posicao"]["lon"]
+            dy = (lat - lat_cabeceira) * 60
+            dx = (lon - lon_cabeceira) * 60 * math.cos(math.radians((lat + lat_cabeceira) / 2))
+            cross_m = (dx * uy - dy * ux) * 1852          # + = a direita do eixo
+            along_m = (dx * ux + dy * uy) * 1852          # + = ja passou da cabeceira
+            herr = (st["proa_verdadeira"] - rumo_verdadeiro + 540) % 360 - 180  # + = nariz pra direita
+            gs = st["gs_kt"]
+            chao = st["no_chao"]
+            log.append(round(cross_m, 1))
+            agl = st["altura_agl_ft"]
+            if not chao and not arredondou and agl <= 35:
+                fs.process(writes=[_w(0x07F2, "<h", -300)])
+                arredondou = True
+            if not cortou and (chao or (agl <= 20 and along_m > 0)):
+                fs.process(writes=manete_zero)
+                cortou = True
+                corte_agl = agl
+            if chao and toque_m is None:
+                toque_m = along_m
+            if chao and gs < ate_kt:
+                break
+            if chao:
+                alvo = _clamp(-cross_m / 6.0, -6, 6)
+                ganho = 0.12 if gs > 60 else 0.2
+            else:   # no ar: so alinhar o nariz, correcao lateral suave
+                alvo = _clamp(-cross_m / 15.0, -2, 2)
+                ganho = 0.08
+            erro = herr - alvo
+            leme = _clamp(-erro * ganho, -0.8, 0.8)
+            w = [_w(0x0BBA, "<h", int(RUDDER_SIGN * leme * 16383))]
+            if reverso and cortou and chao and gs > 60 and not rev_ligado:
+                w += [_w(off, "<h", -4096) for off in (0x088C, 0x0924, 0x09BC, 0x0A54)]
+                rev_ligado = True
+            elif rev_ligado and gs <= 60:
+                w += [_w(off, "<h", 0) for off in (0x088C, 0x0924, 0x09BC, 0x0A54)]
+                rev_ligado = False
+            if frear and chao:
+                w.append(_w(0x0BD0, "<i", 16383))          # spoilers abertos
+                if comprimento_ft:
+                    sobra = comprimento_ft * 0.3048 - along_m - 60   # 60 m de margem
+                    v = gs * 0.5144
+                    if sobra <= 5:
+                        alvo_f = 1.0
+                    else:
+                        alvo_f = _clamp((v * v / (2 * sobra)) / 2.2 * 1.3, 0.35, 1.0)
+                    brk = alvo_f if alvo_f > brk else max(alvo_f, brk - 0.05)
+                    b = int(brk * 16383)
+                else:
+                    brk = min(1.0, brk + 0.05)
+                    b = int(brk * 0.7 * 16383)
+                w += [_w(0x0BC4, "<h", b), _w(0x0BC6, "<h", b)]
+            fs.process(writes=w)
+            time.sleep(0.25 if chao else 0.08)
+        fs.process(writes=[_w(0x0BBA, "<h", 0), _w(0x0BC4, "<h", 0), _w(0x0BC6, "<h", 0),
+                           _w(0x0BD0, "<i", 0)]
+                          + [_w(off, "<h", 0) for off in (0x088C, 0x0924, 0x09BC, 0x0A54)])
+        if read_state()["no_chao"]:   # parado: AP fora, compensador no neutro, freio puxado
+            fs.process(writes=[_w(0x07BC, "<I", 0), _w(0x0BC0, "<h", 0), _w(0x0BC8, "<H", 32767)])
+        st = read_state()
+        res = {
+            "desvio_inicial_m": log[0] if log else None,
+            "maior_desvio_m": max(log, key=abs) if log else None,
+            "desvio_final_m": log[-1] if log else None,
+            "toque_apos_cabeceira_m": round(toque_m) if toque_m is not None else None,
+            "corte_motor_agl_ft": corte_agl,
+            "parou_apos_cabeceira_m": round(along_m),
+            "amostras": len(log),
+            "gs_kt": st["gs_kt"],
+            "freio_estacionamento": True,
+        }
+        if comprimento_ft:
+            res["sobra_de_pista_m"] = round(comprimento_ft * 0.3048 - along_m)
+        return res
+
+    # ------------------------------------------------------------------
+    # Pouso automatico: segura eixo, rampa e velocidade sozinho (4x por segundo)
+    # ------------------------------------------------------------------
+    pouso = {"thread": None, "parar": threading.Event(), "sit": {"fase": "nenhum pouso ativo"}}
+
+    def _alvo_velocidade(st, kt):
+        """IAS; se o painel (ERJ) segurar outro valor, manda o equivalente em Mach."""
+        w = [_w(0x07E2, "<H", int(round(kt)))]
+        if abs(st["piloto_automatico"]["velocidade_kt"] - kt) > 2 and st["ias_kt"] > 60:
+            mach = struct.unpack("<H", fs.process(reads=[(0x11C6, 2)])[0])[0] / 20480
+            if mach > 0.05:
+                w.append(_w(0x07E8, "<I", int(mach * kt / st["ias_kt"] * 65536)))
+        return w
+
+    def _arremeter(st, elev_ft, rumo_mag, motivo, sit):
+        fs.process(writes=[_w(0x07F2, "<h", 1800), _w(0x07D4, "<I", int((elev_ft + 3000) / M2FT * 65536)),
+                           _w(0x07CC, "<H", int(round((rumo_mag % 360) / 360 * 65536)) % 65536),
+                           _w(0x07C8, "<I", 1), _w(0x07D0, "<I", 1), _w(0x07DC, "<I", 1)]
+                   + _alvo_velocidade(st, 160))
+        sit.update(fase="ARREMETIDA", motivo=motivo)
+
+    def _loop_pouso(lat0, lon0, rumo, elev, comp, vel, mira, rampa, reverso, arremeter, parar, sit):
+        ux, uy = math.sin(math.radians(rumo)), math.cos(math.radians(rumo))
+        tg = math.tan(math.radians(rampa))
+        deriva = 0.0
+        ant = None
+        vs_ant = None
+        fora = 0
+        pior = 0.0
+        while not parar.is_set():
+            st = read_state()
+            if st["pausado"]:
+                ant = None
+                time.sleep(0.5)
+                continue
+            ap = st["piloto_automatico"]
+            if st["crash"]:
+                sit.update(fase="crash")
+                return
+            if not ap["master"]:
+                sit.update(fase="CANCELADO", motivo="piloto automatico desligado: o comando e seu")
+                return
+            lat, lon = st["posicao"]["lat"], st["posicao"]["lon"]
+            dy = (lat - lat0) * 60 * 1852
+            dx = (lon - lon0) * 60 * 1852 * math.cos(math.radians((lat + lat0) / 2))
+            cross = dx * uy - dy * ux                 # + = direita do eixo
+            dist = -(dx * ux + dy * uy)               # m ate a cabeceira
+            agl, gs = st["altura_agl_ft"], st["gs_kt"]
+            var = (st["proa_verdadeira"] - st["proa_mag"] + 540) % 360 - 180
+            agora = time.time()
+            # deriva do vento: rumo que o aviao faz no chao menos a proa
+            if ant is None:
+                ant = (agora, dx, dy)
+            elif agora - ant[0] >= 1.5:
+                ex, ey = dx - ant[1], dy - ant[2]
+                if math.hypot(ex, ey) > 30:
+                    d = (math.degrees(math.atan2(ex, ey)) - st["proa_verdadeira"] + 540) % 360 - 180
+                    if abs(d) < 25 and abs(st["inclinacao_graus"]) < 5:
+                        deriva += 0.3 * (d - deriva)
+                ant = (agora, dx, dy)
+            v = max(gs, 60) * 0.5144
+            corr = math.degrees(math.asin(_clamp(-cross / (v * 16.0), -0.35, 0.35)))
+            lim = 20 if dist > 9000 else (8 if dist > 3000 else 4)
+            corr = _clamp(corr, -lim, lim)
+            rampa_ft = elev + (dist + mira) * M2FT * tg
+            erro_ft = st["altitude_ft"] - rampa_ft
+            if ap["altitude_ft"] > elev and sit["fase"] == "aguardando rampa" and erro_ft < -30:
+                vs = None                              # abaixo da rampa: segue nivelado
+            else:
+                sit["fase"] = "descendo na rampa"
+                vs = _clamp(-gs * 101.27 * tg - erro_ft * 5, -1500, -200)
+                vs = int(round(vs / 100.0) * 100)
+            proa_mag = (rumo + corr - deriva - var) % 360
+            w = [_w(0x07CC, "<H", int(round(proa_mag / 360 * 65536)) % 65536)]
+            if not ap["hdg_hold"]:
+                w.append(_w(0x07C8, "<I", 1))
+            if ap["nav_hold"] or ap["apr_hold"]:
+                w += [_w(0x07C4, "<I", 0), _w(0x0800, "<I", 0), _w(0x07C8, "<I", 1)]
+            if vs is not None:
+                alvo_alt = max(0.0, elev - 1000)
+                if abs(ap["altitude_ft"] - alvo_alt) > 50 or not ap["alt_hold"]:
+                    w += [_w(0x07D4, "<I", int(alvo_alt / M2FT * 65536)), _w(0x07D0, "<I", 1)]
+                    vs_ant = None
+                if vs != vs_ant or abs(ap["vs_fpm"] - vs) > 100:
+                    w.append(_w(0x07F2, "<h", vs))
+                    vs_ant = vs
+            if not ap["spd_hold"]:
+                w.append(_w(0x07DC, "<I", 1))
+            if abs(ap["velocidade_kt"] - vel) > 2:
+                w += _alvo_velocidade(st, vel)
+            fs.process(writes=w)
+            if dist < 5500:
+                pior = max(pior, abs(cross))
+            sit.update(dist_cabeceira_nm=round(dist / 1852, 2), desvio_lateral_m=round(cross),
+                       acima_da_rampa_ft=round(erro_ft), agl_ft=agl, ias_kt=st["ias_kt"], gs_kt=gs,
+                       vs_alvo=vs, deriva_graus=round(deriva, 1), pior_desvio_ultimas_3nm_m=round(pior))
+            # alto demais pra ainda tocar no comeco da pista: arremete em qualquer altura
+            if arremeter and not st["no_chao"] and dist < 1852 and erro_ft > 150:
+                _arremeter(st, elev, rumo - var, "alto demais: %+d ft da rampa" % erro_ft, sit)
+                return
+            # criterio de aproximacao estabilizada, dos 300 ft pra baixo
+            if arremeter and 60 < st["altitude_ft"] - elev < 300:
+                ruim = abs(cross) > 20 or erro_ft < -60 or erro_ft > 80
+                fora = fora + 1 if ruim else 0
+                if fora >= 4:
+                    _arremeter(st, elev, rumo - var, "desvio %d m, rampa %+d ft" % (cross, erro_ft), sit)
+                    return
+            if st["altitude_ft"] - elev <= 60 or st["no_chao"]:
+                break
+            time.sleep(0.25)
+        if parar.is_set():
+            sit.update(fase="CANCELADO", motivo="pedido")
+            return
+        sit["fase"] = "toque e rolagem"
+        res = _rolagem(lat0, lon0, rumo, True, 8.0, 120.0, comp, reverso, parar)
+        sit.update(res)
+        sit["fase"] = "PAROU" if not parar.is_set() else "CANCELADO"
+
+    @mcp.tool()
+    def pousar(lat_cabeceira: float, lon_cabeceira: float, rumo_verdadeiro: float,
+               elevacao_ft: float, comprimento_ft: float, velocidade_kt: float,
+               mira_m: float = 300.0, rampa_graus: float = 3.0, reverso: bool = True,
+               arremeter_se_instavel: bool = True) -> dict:
+        """Pousa sozinho, corrigindo 4x por segundo: eixo, rampa, velocidade, arredondamento,
+        reverso e freio. Chamar com o AP ligado, ate ~15 nm da pista, desvio menor que ~2 km e
+        proa a menos de ~40 graus do rumo; abaixo da rampa ele segue nivelado ate cruza-la.
+        Poe o simulador em 1x. Volta na hora: acompanhe com pousar_situacao. Trem e flaps sao
+        por conta de quem chama. Desligar o AP devolve o comando ao piloto."""
+        if pouso["thread"] is not None and pouso["thread"].is_alive():
+            return {"erro": "ja existe um pouso em andamento", **pouso["sit"]}
+        st = read_state()
+        if not st["piloto_automatico"]["master"]:
+            return {"erro": "ligue o piloto automatico antes"}
+        if st["no_chao"]:
+            return {"erro": "o aviao esta no chao"}
+        dif = (st["proa_verdadeira"] - rumo_verdadeiro + 540) % 360 - 180
+        if abs(dif) > 60:
+            return {"erro": "proa a %d graus do rumo da pista; alinhe antes" % dif}
+        fs.process(writes=[_w(0x0C1A, "<H", 256)])
+        pouso["parar"] = threading.Event()
+        pouso["sit"] = sit = {"fase": "aguardando rampa"}
+
+        def alvo():
+            try:
+                _loop_pouso(lat_cabeceira, lon_cabeceira, rumo_verdadeiro, elevacao_ft, comprimento_ft,
+                            velocidade_kt, mira_m, rampa_graus, reverso, arremeter_se_instavel,
+                            pouso["parar"], sit)
+            except Exception as e:
+                sit.update(fase="ERRO", motivo=str(e))
+        pouso["thread"] = threading.Thread(target=alvo, daemon=True)
+        pouso["thread"].start()
+        time.sleep(0.6)
+        return dict(sit)
+
+    @mcp.tool()
+    def pousar_situacao() -> dict:
+        """Como esta o pouso automatico (fase, distancia, desvio, rampa, resultado final)."""
+        return dict(pouso["sit"])
+
+    @mcp.tool()
+    def pousar_cancelar() -> dict:
+        """Interrompe o pouso automatico. O AP fica ligado com os ultimos alvos: assuma logo."""
+        pouso["parar"].set()
+        time.sleep(0.6)
+        return dict(pouso["sit"])
+
+    @mcp.tool()
+    def ler_offset(offset: str, tipo: str = "I", tamanho: int | None = None):
+        """Le um offset cru do FSUIPC (ex.: '0x0570'). tipo: formato struct
+        (b,B,h,H,i,I,q,Q,f,d) ou 'str'/'bytes' com tamanho."""
+        off = int(offset, 16)
+        if tipo in ("str", "bytes"):
+            size = tamanho or 16
+            data = fs.process(reads=[(off, size)])[0]
+            return data.split(b"\0", 1)[0].decode("latin-1") if tipo == "str" else data.hex()
+        fmt = "<" + tipo
+        return struct.unpack(fmt, fs.process(reads=[(off, struct.calcsize(fmt))])[0])[0]
+
+    @mcp.tool()
+    def escrever_offset(offset: str, tipo: str, valor: float) -> str:
+        """Escreve um valor cru num offset do FSUIPC (tipo struct: b,B,h,H,i,I,q,Q,f,d)."""
+        fmt = "<" + tipo
+        v = valor if tipo in ("f", "d") else int(valor)
+        fs.process(writes=[(int(offset, 16), struct.pack(fmt, v))])
+        return "ok"
+
+    return mcp
+
+
+if __name__ == "__main__":
+    if "--teste" in sys.argv:
+        try:
+            print(json.dumps(read_state(), indent=2, ensure_ascii=False))
+        except Exception as e:
+            print("ERRO:", e)
+        sys.exit(0)
+    build_server().run()
