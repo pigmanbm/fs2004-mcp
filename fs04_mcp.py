@@ -147,7 +147,7 @@ STATE_OFFSETS = [
     ("ap_master", 0x07BC, "<I"), ("ap_nav", 0x07C4, "<I"), ("ap_hdg", 0x07C8, "<I"),
     ("ap_hdg_val", 0x07CC, "<H"), ("ap_alt", 0x07D0, "<I"), ("ap_alt_val", 0x07D4, "<I"),
     ("ap_spd", 0x07DC, "<I"), ("ap_spd_val", 0x07E2, "<H"), ("ap_vs_val", 0x07F2, "<h"),
-    ("ap_apr", 0x0800, "<I"), ("ap_yd", 0x0808, "<I"), ("spoiler", 0x0BD0, "<I"),
+    ("ap_apr", 0x0800, "<I"), ("ap_yd", 0x0808, "<I"), ("ap_fd", 0x2EE0, "<I"), ("spoiler", 0x0BD0, "<I"),
     ("trim_ail", 0x2EB0, "<d"), ("trim_leme", 0x2EC0, "<d"),
     ("com1", 0x034E, "<H"), ("nav1", 0x0350, "<H"), ("xpdr", 0x0354, "<H"),
     ("wind_kt", 0x0E90, "<H"), ("wind_dir", 0x0E92, "<H"), ("qnh", 0x0330, "<H"),
@@ -246,6 +246,7 @@ def read_state():
             "nav_hold": bool(v["ap_nav"]),
             "apr_hold": bool(v["ap_apr"]),
             "yaw_damper": bool(v["ap_yd"]),
+            "flight_director": bool(v["ap_fd"]),   # o FS liga junto com o AP
             "proa": round(v["ap_hdg_val"] * 360 / 65536),
             "altitude_ft": round(v["ap_alt_val"] / 65536 * M2FT),
             "vs_fpm": v["ap_vs_val"],

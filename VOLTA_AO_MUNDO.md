@@ -94,3 +94,13 @@ O Claude já tinha conferido os compensadores antes e dito que estavam no zero. 
 Primeiro pouso com a rolagem corrigida no FS2004: tocou no eixo, não usou o leme e ficou em até 0,3 m. O comandante confirmou pela tela: sem zigue-zague.
 
 O toque foi a 730 m, em outra pista quase ao nível do mar (11 ft). Confirma o problema aberto na perna 3.
+
+### Porto Alegre: era pane elétrica?
+
+O comandante achou as falhas aleatórias selecionadas no FS2004 (Aeronave → Falhas) e levantou a hipótese de pane elétrica. Testada no chão, com a falha elétrica ativa: barramento em 0 V, telas e piloto automático apagados, e nem o compensador nem o spoiler se mexeram em uns 40 segundos. Nas pernas com problema o painel estava aceso, então a hipótese ficou fraca. As falhas aleatórias foram desligadas.
+
+### Perna 5: a decolagem corrigida
+
+Porto Alegre, pista 11, tanques cheios. O táxi parou a 0,6 m do eixo. A corrida ficou em até 0,7 m e o avião saiu do chão a 154 kt com as asas em 0,0°, até o AP assumir a uns 400 ft.
+
+O comandante percebeu que o Flight Director às vezes aparece ligado sem ninguém pedir. A ponte não mexe nele: tudo indica que o FS2004 liga o FD junto com o AP. O `estado` passou a mostrar.
