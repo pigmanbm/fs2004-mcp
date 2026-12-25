@@ -131,6 +131,7 @@ Os valores do pouso vieram de voo, não de manual. No diário são 13 voos entre
 | Brasília → Campina Grande, Legacy: o painel trocou o alvo de velocidade para Mach | O pouso automático manda o equivalente em Mach quando o painel ignora o valor em nós |
 | Rio → Guarulhos: o AP foi desligado de propósito a 6,7 nm, como teste. A ferramenta largou o comando sem avisar, o avião desceu solto e cruzou a cabeceira 40 m à direita. Arremetida, com 13 ft no ponto mais baixo lido | `pousar` religa o AP ou arremete; `pousar_situacao` ganhou `esperar_s`, que avisa na hora |
 | Congonhas → Curitiba: spoilers abertos na subida, com a velocidade caindo a 208 kt em vez de subir a 280 (origem ainda não descoberta) | `estado` mostra `spoiler` e o alarme `spoiler_aberto_no_ar`; `comandos` ganhou `spoiler` |
+| São Paulo, Curitiba e Florianópolis: tocou no eixo e ziguezagueou na frenagem. O desvio ficou em até 1,6 m, mas o nariz abria uns 8° para cada lado abaixo de 30 kt | Leme conforme a velocidade, e só quando passa de 3 m do eixo ou 1,5° de proa. Tocou alinhado, rola reto |
 
 O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 
@@ -141,7 +142,7 @@ O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 
 ## Testes sem o simulador
 
-`python testes/simulador.py` roda pouso, táxi e decolagem num avião simplificado, sem Windows nem FS2004. São 18 casos: pouso com vento, rajada, painel em Mach, chegada alta ou torta e queda do piloto automático; táxi, alinhamento, decolagem torta e motor fraco. A física é grosseira: serve para pegar erro de lógica, não para calibrar pouso.
+`python testes/simulador.py` roda pouso, táxi e decolagem num avião simplificado, sem Windows nem FS2004. São 24 casos: pouso com vento, rajada, painel em Mach, chegada alta ou torta e queda do piloto automático; táxi, alinhamento, decolagem torta e motor fraco. A física é grosseira: serve para pegar erro de lógica, não para calibrar pouso.
 
 ## Cuidados
 

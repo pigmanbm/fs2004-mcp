@@ -457,6 +457,8 @@ def build_server():
         toque_m = None
         along_m = 0.0
         rev_ligado = False
+        corrigindo = usou_leme = False
+        dire = _Direcao()
         while time.time() - t0 < _clamp(max_segundos, 5, 180):
             if parar is not None and parar.is_set():
                 break
@@ -486,13 +488,19 @@ def build_server():
             if chao and gs < ate_kt:
                 break
             if chao:
-                alvo = _clamp(-cross_m / 6.0, -6, 6)
-                ganho = 0.12 if gs > 60 else 0.2
+                # leme conforme a velocidade: ganho fixo fazia o nariz ziguezaguear abaixo de 30 kt
+                # e so mexe se precisar: tocou alinhado, deixa rolar reto (regra do comandante)
+                if abs(cross_m) > 3 or abs(herr) > 1.5:
+                    corrigindo = True
+                elif abs(cross_m) < 1.5 and abs(herr) < 0.4:
+                    corrigindo = False
+                usou_leme = usou_leme or corrigindo
+                leme = dire.leme(cross_m, herr, gs)
+                if not corrigindo:
+                    leme = 0.0
             else:   # no ar: so alinhar o nariz, correcao lateral suave
                 alvo = _clamp(-cross_m / 15.0, -2, 2)
-                ganho = 0.08
-            erro = herr - alvo
-            leme = _clamp(-erro * ganho, -0.8, 0.8)
+                leme = _clamp(-(herr - alvo) * 0.08, -0.8, 0.8)
             w = [_w(0x0BBA, "<h", int(RUDDER_SIGN * leme * 16383))]
             if reverso and cortou and chao and gs > 60 and not rev_ligado:
                 w += [_w(off, "<h", -4096) for off in (0x088C, 0x0924, 0x09BC, 0x0A54)]
@@ -509,14 +517,14 @@ def build_server():
                         alvo_f = 1.0
                     else:
                         alvo_f = _clamp((v * v / (2 * sobra)) / 2.2 * 1.3, 0.35, 1.0)
-                    brk = alvo_f if alvo_f > brk else max(alvo_f, brk - 0.05)
+                    brk = alvo_f if alvo_f > brk else max(alvo_f, brk - 0.02)
                     b = int(brk * 16383)
                 else:
-                    brk = min(1.0, brk + 0.05)
+                    brk = min(1.0, brk + 0.02)
                     b = int(brk * 0.7 * 16383)
                 w += [_w(0x0BC4, "<h", b), _w(0x0BC6, "<h", b)]
             fs.process(writes=w)
-            time.sleep(0.25 if chao else 0.08)
+            time.sleep(0.1 if chao else 0.08)
         fs.process(writes=[_w(0x0BBA, "<h", 0), _w(0x0BC4, "<h", 0), _w(0x0BC6, "<h", 0),
                            _w(0x0BD0, "<i", 0)]
                           + [_w(off, "<h", 0) for off in (0x088C, 0x0924, 0x09BC, 0x0A54)])
@@ -529,6 +537,7 @@ def build_server():
             "desvio_final_m": log[-1] if log else None,
             "toque_apos_cabeceira_m": round(toque_m) if toque_m is not None else None,
             "corte_motor_agl_ft": corte_agl,
+            "corrigiu_com_leme": usou_leme,
             "parou_apos_cabeceira_m": round(along_m),
             "amostras": len(log),
             "gs_kt": st["gs_kt"],
@@ -757,8 +766,9 @@ def build_server():
         return dx * ux + dy * uy, dx * uy - dy * ux, (st["proa_verdadeira"] - rumo + 540) % 360 - 180
 
     def _ganho_leme(gs):
-        # medido no Learjet 45: a roda do nariz responde muito ate ~50 kt e quase nada acima de 70
-        pts = ((10, 0.035), (30, 0.025), (50, 0.03), (70, 0.08), (90, 0.10), (130, 0.10))
+        # segue o inverso da resposta medida no Learjet 45 (graus/s com leme todo): 19 a 12 kt,
+        # 38 a 25 kt, 60 a 40 kt (o pico), 25 a 70 kt, 18 a 95 kt. Demais, o nariz ziguezagueia.
+        pts = ((12, 0.034), (25, 0.020), (40, 0.014), (70, 0.035), (95, 0.055), (130, 0.065))
         if gs <= pts[0][0]:
             return pts[0][1]
         for (a, ga), (b, gb) in zip(pts, pts[1:]):
@@ -781,7 +791,7 @@ def build_server():
             self.ant = (agora, erro_proa)
             v = max(gs, 5) * 0.5144
             lim = 25 if gs < 15 else (12 if gs < 35 else 5)
-            alvo = _clamp(-math.degrees(math.atan2(desvio, 6 + 2.5 * v)), -lim, lim)
+            alvo = _clamp(-math.degrees(math.atan2(desvio, 6 + 3 * v)), -lim, lim)
             return _clamp(-(erro_proa - alvo + 0.7 * giro) * _ganho_leme(gs))
 
     def _ler_solo(parar):
@@ -828,9 +838,9 @@ def build_server():
                     etapa = "volta1"
             elif etapa in ("volta1", "volta2"):
                 resta = herr_volta if etapa == "volta1" else herr
-                leme, alvo_v = 1.0, 6
-                dir_ = 0.35 if gs > 4 else 0.12
-                if -35 < resta < 20:                         # quase la: solta e deixa a direcao fina
+                leme, alvo_v = 1.0, 5
+                dir_ = 0.6 if gs > 4 else 0.25
+                if -40 < resta < 20:                         # quase la: solta e deixa a direcao fina
                     dire = _Direcao()
                     etapa = "retorno" if etapa == "volta1" else "alinhar"
                     marca = along

@@ -60,3 +60,12 @@ O atraso entre um comando e outro foi o problema. Pausar, ler, corrigir e soltar
 Em Florianópolis (19 ft) o avião tocou a 674 m. A altitude-alvo do AP não aceita valor negativo: o FS2004 transforma em 99.900 ft. Com o alvo em 0 ft, ele nivela perto do chão e flutua.
 
 **Em aberto:** outra forma de descer os últimos 100 ft em pista ao nível do mar. Em pista longa só gasta pista; em pista curta seria problema.
+
+### Pernas 1 a 3: zigue-zague depois do toque
+
+O avião tocava no eixo e começava a ziguezaguear na frenagem. Quem viu foi o comandante, olhando a tela. Os números que o Claude acompanhava, em metros do eixo, pareciam ótimos (até 1,6 m), mas o nariz abria uns 8° para cada lado.
+
+Duas lições:
+
+- **A bancada estava boazinha demais.** Com o código que voou, ela não mostrava o defeito. Foi calibrada com as respostas do leme medidas em Curitiba até errar igual ao FS2004 (4 a 9 zigue-zagues). Só depois disso a correção foi testada.
+- **Se tocou alinhado, não mexe.** Regra do comandante: o leme só entra acima de 3 m de desvio ou 1,5° de proa. O freio funciona sempre.

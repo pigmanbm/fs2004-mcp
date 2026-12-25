@@ -185,6 +185,15 @@ def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=13
     return ok
 
 
+def interpola(x, pts):
+    if x <= pts[0][0]:
+        return pts[0][1]
+    for (a, ya), (b, yb) in zip(pts, pts[1:]):
+        if x <= b:
+            return ya + (yb - ya) * (x - a) / (b - a)
+    return pts[-1][1]
+
+
 class SimSolo:
     """Aviao no chao: roda do nariz com atraso, freio de um lado so, motor que demora a reagir,
     rotacao e as asas caindo pra esquerda ao sair do chao (como aconteceu em Curitiba)."""
@@ -192,7 +201,8 @@ class SimSolo:
     PISTA = (-25.399315, -49.234463, 158.48, 3056.0, 4704)   # Curitiba Bacacheri 18
     VAR = -15.8
 
-    def __init__(s, along, cross, proa, motor2=1.0, tomba=-6.0, spoiler=0):
+    def __init__(s, along, cross, proa, motor2=1.0, tomba=-6.0, spoiler=0, resposta=1.0):
+        s.resposta = resposta     # 1 = Lear medido; mais ou menos = outro aviao
         lat0, lon0, rumo, elev, _ = s.PISTA
         r = math.radians(rumo)
         x = along * math.sin(r) + cross * math.cos(r)
@@ -222,13 +232,12 @@ class SimSolo:
                 s.v = 0.0
             else:
                 s.v = max(0.0, s.v + (ac - (freio if s.v > 0 else 0)) * dt)
-            # raio da curva do Lear: ~15 m com leme todo devagar; quase nada acima de 70 kt
-            autoridade = 1 / 15 if kt < 20 else (1 / 15) * max(0.012, (20 / kt) ** 2.6)
-            raio_freio = (o["bd"] - o["be"]) * (1 / 9)
-            alvo = math.degrees(s.v * (s.leme_real * autoridade + (raio_freio if kt < 25 else 0)))
-            if kt > 60:
-                alvo += s.leme_real * 4
-            s.giro += (alvo - s.giro) * min(1, dt / 0.3)
+            # giro (graus/s) com leme todo, medido no Learjet 45 em Curitiba (25/12/2026):
+            # cresce ate ~40 kt, onde um toque de 6% vira o nariz 6 graus, e cai depois
+            alvo = s.resposta * s.leme_real * interpola(kt, ((0, 0), (12, 19), (25, 38), (40, 60), (70, 25), (95, 18), (140, 15)))
+            if kt < 25:
+                alvo += math.degrees(s.v * (o["bd"] - o["be"]) / 9)
+            s.giro += (alvo - s.giro) * min(1, dt / 0.6)
             s.hdg += s.giro * dt
             q = (ias / 120) ** 2
             s.taxa += (q * o["prof"] * 14 - 7 * q * (0.32 if s.pitch < 0.5 else 0.12) - s.taxa * 1.4) * dt
@@ -323,6 +332,35 @@ def corre_solo(nome, espera, quem, along=0, cross=0, proa=0, mais=None, **k):
     return ok
 
 
+def corre_rolagem(nome, cross=0, proa=0, kt=122, resposta=1.0, sem_leme=False):
+    """So a parte do chao depois do toque: o eixo segura e o nariz nao pode ziguezaguear."""
+    lat0, lon0, rumo, elev, comp = SimSolo.PISTA
+    s = SimSolo(250, cross, proa, resposta=resposta)
+    s.v, s.o["park"] = kt * K, 0
+    M.fs = s
+    proas = []
+
+    def dorme(d):
+        for _ in range(max(1, int((d + 0.02) / 0.02))):
+            s.step(0.02)
+            if s.v > 2:
+                proas.append((s.hdg - rumo + 540) % 360 - 180)
+    M.time = types.SimpleNamespace(time=lambda: s.t, sleep=dorme)
+    q = T["rolagem"](lat0, lon0, rumo, comprimento_ft=comp, max_segundos=120)
+    trocas, lado = 0, 0
+    for p in proas:                      # quantas vezes o nariz cruza de um lado pro outro (>1 grau)
+        if abs(p) > 1 and (p > 0) != (lado > 0):
+            trocas += lado != 0
+            lado = 1 if p > 0 else -1
+    lento = max(abs(p) for p in proas[len(proas) // 2:])
+    ok = trocas <= 1 and lento < 2.5 and abs(q["desvio_final_m"]) < 3 and q["sobra_de_pista_m"] > 0
+    if sem_leme:
+        ok = ok and q.get("corrigiu_com_leme") is False
+    print("OK   " if ok else "FALHA", nome, {"zigue_zagues": trocas, "maior_proa_na_metade_final": round(lento, 1),
+          "maior_desvio_m": q["maior_desvio_m"], "desvio_final_m": q["desvio_final_m"], "sobra_m": q["sobra_de_pista_m"]})
+    return ok
+
+
 def M_viva():
     return any(t is not threading.current_thread() and t.name.startswith("Thread") and t.is_alive()
                for t in threading.enumerate())
@@ -345,6 +383,13 @@ if __name__ == "__main__":
         corre_solo("taxi: ja virado pro lado da cabeceira", "ALINHADO", "taxiar", along=700, cross=-4, proa=175),
         corre_solo("taxi: na cabeceira, torto", "ALINHADO", "taxiar", along=30, cross=5, proa=-12),
         corre_solo("taxi: fora da pista, recusa", "erro", "taxiar", along=500, cross=60),
+        corre_rolagem("rolagem: tocou no eixo, nem usa o leme", cross=0.6, proa=-0.1, sem_leme=True),
+        corre_rolagem("rolagem: 5 m fora, proa 3 graus", cross=5, proa=3),
+        corre_rolagem("rolagem: idem, leme 50% mais forte", cross=5, proa=3, resposta=1.5),
+        corre_rolagem("rolagem: idem, leme 50% mais fraco", cross=5, proa=3, resposta=0.5),
+        corre_solo("taxi com leme 50% mais forte", "ALINHADO", "taxiar", along=932, resposta=1.5),
+        corre_solo("decolagem torta, leme 50% mais forte", "NO AR", "decolar", along=100, cross=3, proa=3,
+                   resposta=1.5, mais={"altitude_ft": 20000}),
         corre_solo("decolagem alinhada", "NO AR", "decolar", along=100, cross=-1, proa=-0.9,
                    mais={"altitude_ft": 20000, "proa_mag": 183}),
         corre_solo("decolagem 4 m fora, proa 4 graus", "NO AR", "decolar", along=100, cross=4, proa=4,
