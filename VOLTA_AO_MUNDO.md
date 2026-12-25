@@ -19,6 +19,7 @@ Este projeto é o campo de provas da ponte. A cada perna aparece uma situação 
 | 1 | Rio (SBGL) → São Paulo (SBSP) | 326 m | 1,6 m | 759 m |
 | 2 | São Paulo (SBSP) → Curitiba (SBBI) | 201 m | 1,6 m | 501 m |
 | 3 | Curitiba (SBBI) → Florianópolis (SBFL) | 674 m | 1,1 m | 754 m |
+| 4 | Florianópolis (SBFL) → Porto Alegre (SBPA) | 730 m | 0,3 m | 709 m |
 
 Todas com o Learjet 45, com pouso automático e reverso. O toque é medido a partir da cabeceira.
 
@@ -87,3 +88,9 @@ O Claude já tinha conferido os compensadores antes e dito que estavam no zero. 
 **Ficou:** a `decolar` zera tudo que puxa para um lado antes de correr e põe o rumo do AP na pista, regra do comandante. O `estado` dá alarme se um compensador lateral estiver torto.
 
 **Em aberto:** quem girou o compensador.
+
+### Perna 4: rolagem reta e toque longo de novo
+
+Primeiro pouso com a rolagem corrigida no FS2004: tocou no eixo, não usou o leme e ficou em até 0,3 m. O comandante confirmou pela tela: sem zigue-zague.
+
+O toque foi a 730 m, em outra pista quase ao nível do mar (11 ft). Confirma o problema aberto na perna 3.
