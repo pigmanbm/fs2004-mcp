@@ -63,7 +63,15 @@ Nada de terceiros vem neste repositório: baixe cada um da página do autor. O p
 | `pousar_situacao` | Acompanha o pouso em andamento |
 | `pousar_cancelar` | Interrompe o pouso |
 | `rolagem` | Só o arredondamento, o toque e a frenagem |
+| `taxiar` | Com o avião em cima da pista: volta até a cabeceira e alinha |
+| `decolar` | Freio, 90%, confere os motores, corrida, rotação, trem e passagem para o AP |
+| `solo_situacao` | Acompanha o táxi ou a decolagem |
+| `solo_cancelar` | Interrompe o táxi ou a decolagem |
 | `ler_offset` / `escrever_offset` | Acesso cru aos offsets do FSUIPC |
+
+## O projeto por trás
+
+Os ajustes nascem de uma volta ao mundo no FS2004, perna por perna. O diário, as regras da rota e o que cada teste ensinou estão em [VOLTA_AO_MUNDO.md](VOLTA_AO_MUNDO.md).
 
 ## Jeitos de pousar
 
@@ -133,11 +141,14 @@ O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 
 ## Testes sem o simulador
 
-`python testes/simulador.py` roda o pouso automático num avião simplificado, sem Windows nem FS2004. São 10 casos: vento, rajada, painel em Mach, chegada alta ou torta e queda do piloto automático. A física é grosseira: serve para pegar erro de lógica, não para calibrar pouso.
+`python testes/simulador.py` roda pouso, táxi e decolagem num avião simplificado, sem Windows nem FS2004. São 18 casos: pouso com vento, rajada, painel em Mach, chegada alta ou torta e queda do piloto automático; táxi, alinhamento, decolagem torta e motor fraco. A física é grosseira: serve para pegar erro de lógica, não para calibrar pouso.
 
 ## Cuidados
 
 - Não cancele o pouso abaixo de 100 ft: na fase final o cancelamento zera as manetes. Deixe terminar ou assuma antes.
+- `taxiar` só anda em cima da pista: não conhece taxiways nem enxerga outros aviões.
+- `taxiar` e `decolar` foram testados na bancada, mas ainda não voaram no FS2004.
+- Pista perto do nível do mar: o avião pode flutuar e tocar mais longe.
 - Joystick conectado pode brigar com os eixos.
 - `escrever_offset` escreve em qualquer offset, sem validar. Offset errado pode travar o simulador.
 - O comportamento muda de avião para avião.
