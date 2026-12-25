@@ -185,6 +185,149 @@ def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=13
     return ok
 
 
+class SimSolo:
+    """Aviao no chao: roda do nariz com atraso, freio de um lado so, motor que demora a reagir,
+    rotacao e as asas caindo pra esquerda ao sair do chao (como aconteceu em Curitiba)."""
+
+    PISTA = (-25.399315, -49.234463, 158.48, 3056.0, 4704)   # Curitiba Bacacheri 18
+    VAR = -15.8
+
+    def __init__(s, along, cross, proa, motor2=1.0, tomba=-6.0, spoiler=0):
+        lat0, lon0, rumo, elev, _ = s.PISTA
+        r = math.radians(rumo)
+        x = along * math.sin(r) + cross * math.cos(r)
+        y = along * math.cos(r) - cross * math.sin(r)
+        s.lat = lat0 + y / 1852 / 60
+        s.lon = lon0 + x / 1852 / 60 / math.cos(math.radians(lat0))
+        s.hdg, s.alt, s.gr = rumo + proa, elev + 4, elev
+        s.v = s.vs = s.t = s.pitch = s.taxa = s.bank = s.giro = 0.0
+        s.leme_real = s.potencia = 0.0
+        s.motor2, s.tomba = motor2, tomba
+        s.o = {"thr": 0, "leme": 0, "prof": 0, "ail": 0, "be": 0, "bd": 0, "park": 1, "spo": spoiler,
+               "flap": 0, "trem": 16383, "ap": 0, "hdg": 0, "alt": 0, "vs": 0, "spd": 0, "hh": 0, "ah": 0, "sh": 0}
+        s.on = 1
+        s.max_pitch = s.max_bank = 0.0
+
+    def step(s, dt):
+        o = s.o
+        s.t += dt
+        s.potencia += (o["thr"] - s.potencia) * min(1, dt / 1.5)
+        s.leme_real += (o["leme"] - s.leme_real) * min(1, dt / 0.35)
+        kt = s.v / K
+        ias = kt * (1 - s.alt * 1.45e-5)
+        if s.on:
+            freio = 6 * (o["be"] + o["bd"]) / 2 + (6 if o["park"] else 0)
+            ac = s.potencia * 3.6 - 0.12 - (0.6 if o["spo"] > 8000 else 0)
+            if s.v < 0.05 and abs(ac) < freio + 0.1:
+                s.v = 0.0
+            else:
+                s.v = max(0.0, s.v + (ac - (freio if s.v > 0 else 0)) * dt)
+            # raio da curva do Lear: ~15 m com leme todo devagar; quase nada acima de 70 kt
+            autoridade = 1 / 15 if kt < 20 else (1 / 15) * max(0.012, (20 / kt) ** 2.6)
+            raio_freio = (o["bd"] - o["be"]) * (1 / 9)
+            alvo = math.degrees(s.v * (s.leme_real * autoridade + (raio_freio if kt < 25 else 0)))
+            if kt > 60:
+                alvo += s.leme_real * 4
+            s.giro += (alvo - s.giro) * min(1, dt / 0.3)
+            s.hdg += s.giro * dt
+            q = (ias / 120) ** 2
+            s.taxa += (q * o["prof"] * 14 - 7 * q * (0.32 if s.pitch < 0.5 else 0.12) - s.taxa * 1.4) * dt
+            s.pitch = max(-1.0, s.pitch + s.taxa * dt)
+            if s.pitch <= -1.0:
+                s.taxa = max(0, s.taxa)
+            if ias > 122 and s.pitch > 5:
+                s.on, s.giro_bank = 0, s.tomba
+                s.vs = 200
+        else:
+            q = (ias / 120) ** 2
+            s.v += (s.potencia * 3.6 - 0.3 - 9.81 * math.sin(math.radians(s.pitch)) * 0.6) * dt
+            if o["ap"]:
+                erro = ((o["hdg"] + s.VAR) - s.hdg + 540) % 360 - 180
+                tb = max(-25, min(25, erro * 1.6)) if o["hh"] else 0
+                s.bank += max(-5 * dt, min(5 * dt, tb - s.bank))
+                s.vs += max(-400 * dt, min(400 * dt, (o["vs"] if o["ah"] else 0) - s.vs))
+                s.pitch += (6 - s.pitch) * dt * 0.5
+                if o["sh"]:
+                    s.v += max(-1, min(1, (o["spd"] - ias) * K)) * dt * 0.5 - (s.potencia * 3.6 - 1.2) * dt
+            else:
+                s.taxa += (q * o["prof"] * 14 - 0.6 * q * s.pitch * 0.25 - s.taxa * 1.4) * dt
+                s.pitch += s.taxa * dt
+                s.giro_bank += (o["ail"] * 40 * q + s.tomba * 0.4 - s.giro_bank * 1.5) * dt
+                s.bank += s.giro_bank * dt
+                s.vs += (s.v / K * 101.27 * math.sin(math.radians(s.pitch - 3.0)) - s.vs) * dt * 0.8
+            s.hdg += math.degrees(9.81 * math.tan(math.radians(s.bank)) / max(s.v, 40)) * dt
+            s.alt += s.vs / 60 * dt
+            s.max_pitch = max(s.max_pitch, s.pitch)
+            s.max_bank = max(s.max_bank, abs(s.bank))
+            if s.alt < s.gr + 4:
+                s.alt, s.vs = s.gr + 4, max(0, s.vs)
+        s.lat += s.v * math.cos(math.radians(s.hdg)) * dt / 1852 / 60
+        s.lon += s.v * math.sin(math.radians(s.hdg)) * dt / 1852 / 60 / math.cos(math.radians(s.lat))
+
+    def process(s, reads=(), writes=()):
+        o = s.o
+        nomes = {0x088C: ("thr", "<h", 16384), 0x0BBA: ("leme", "<h", 16383), 0x0BB2: ("prof", "<h", 16383),
+                 0x0BB6: ("ail", "<h", 16383), 0x0BC4: ("be", "<h", 16383), 0x0BC6: ("bd", "<h", 16383),
+                 0x0BC8: ("park", "<H", 1), 0x0BD0: ("spo", "<I", 1), 0x0BDC: ("flap", "<I", 1),
+                 0x0BE8: ("trem", "<I", 1), 0x07BC: ("ap", "<I", 1), 0x07CC: ("hdg", "<H", 65536 / 360),
+                 0x07D4: ("alt", "<I", 65536 / M2), 0x07F2: ("vs", "<h", 1), 0x07E2: ("spd", "<H", 1),
+                 0x07C8: ("hh", "<I", 1), 0x07D0: ("ah", "<I", 1), 0x07DC: ("sh", "<I", 1)}
+        for off, b in writes:
+            if off in nomes:
+                n, f, d = nomes[off]
+                o[n] = struct.unpack(f, b)[0] / d
+        ias = s.v / K * (1 - s.alt * 1.45e-5)
+        n1 = 25 + 55 * s.potencia ** 0.5
+        v = {0x0560: ("<q", s.lat * 10001750 * 2**32 / 90), 0x0568: ("<q", s.lon * 2**64 / 360),
+             0x0570: ("<q", s.alt / M2 * 2**32), 0x0580: ("<I", (s.hdg % 360) / 360 * 2**32 % 2**32),
+             0x0578: ("<i", -s.pitch / 360 * 2**32), 0x057C: ("<i", -s.bank / 360 * 2**32),
+             0x02A0: ("<h", s.VAR * 65536 / 360), 0x02B4: ("<i", s.v * 65536), 0x02B8: ("<i", s.v / K * 128),
+             0x02BC: ("<i", ias * 128), 0x02C8: ("<i", s.vs / 60 / M2 * 256), 0x0020: ("<i", s.gr / M2 * 256),
+             0x0366: ("<H", s.on), 0x0898: ("<H", n1 * 163.84), 0x0930: ("<H", n1 * s.motor2 * 163.84),
+             0x034E: ("<H", 0x2000), 0x0350: ("<H", 0x1000)}
+        for off, (n, f, d) in nomes.items():
+            v[off] = (f, max(0, o[n] * d) if f != "<h" else o[n] * d)
+        return [struct.pack(v[of][0], int(v[of][1])) if of in v else bytes(n) for of, n in reads]
+
+
+def corre_solo(nome, espera, quem, along=0, cross=0, proa=0, mais=None, **k):
+    lat0, lon0, rumo, elev, comp = SimSolo.PISTA
+    s = SimSolo(along, cross, proa, **k)
+    M.fs = s
+    principal = threading.current_thread()
+
+    def dorme(d):
+        if threading.current_thread() is principal:
+            relogio.sleep(0.01)
+        else:
+            for _ in range(max(1, int((d + 0.02) / 0.02))):
+                s.step(0.02)
+    M.time = types.SimpleNamespace(time=lambda: s.t, sleep=dorme)
+    q = T[quem](lat0, lon0, rumo, comp, **(mais or {}))
+    t = relogio.time()
+    fins = ("ALINHADO", "PAROU DESALINHADO", "ABORTADO", "ABORTADA", "NO AR", "ERRO", "CANCELADO")
+    while relogio.time() - t < 40 and "erro" not in q:
+        relogio.sleep(0.02)
+        q = T["solo_situacao"]()
+        if q["fase"] in fins and not M_viva():
+            break
+    ok = q.get("fase") == espera or (espera == "erro" and "erro" in q)
+    if espera == "ALINHADO" and ok:
+        ok = q["pior_desvio_m"] <= 15 and q["pista_pela_frente_m"] > 1200
+    if espera == "NO AR" and ok:
+        q["arfagem_max"], q["inclinacao_max"] = round(s.max_pitch, 1), round(s.max_bank, 1)
+        ok = q["pior_desvio_m"] < 5 and s.max_pitch < 14 and q["pista_que_sobrou_m"] > 250
+    campos = ("erro", "fase", "motivo", "desvio_m", "erro_proa", "pior_desvio_m", "pista_pela_frente_m",
+              "saiu_do_chao_kt", "pista_que_sobrou_m", "arfagem_max", "inclinacao_max")
+    print("OK   " if ok else "FALHA", nome, {c: q[c] for c in campos if c in q})
+    return ok
+
+
+def M_viva():
+    return any(t is not threading.current_thread() and t.name.startswith("Thread") and t.is_alive()
+               for t in threading.enumerate())
+
+
 if __name__ == "__main__":
     casos = [
         corre("alinhado", "PAROU"),
@@ -198,6 +341,18 @@ if __name__ == "__main__":
         corre("AP cai uma vez a 2000 ft: religa e pousa", "PAROU", cai=(3646,)),
         corre("AP cai uma vez a 300 ft: arremete", "ARREMETIDA", cai=(1946,)),
         corre("AP desligado duas vezes: devolve ao piloto", "CANCELADO", cai=(3646, 3400)),
+        corre_solo("taxi: do fim da pista ate a cabeceira", "ALINHADO", "taxiar", along=932, cross=0.5, proa=-4.5),
+        corre_solo("taxi: ja virado pro lado da cabeceira", "ALINHADO", "taxiar", along=700, cross=-4, proa=175),
+        corre_solo("taxi: na cabeceira, torto", "ALINHADO", "taxiar", along=30, cross=5, proa=-12),
+        corre_solo("taxi: fora da pista, recusa", "erro", "taxiar", along=500, cross=60),
+        corre_solo("decolagem alinhada", "NO AR", "decolar", along=100, cross=-1, proa=-0.9,
+                   mais={"altitude_ft": 20000, "proa_mag": 183}),
+        corre_solo("decolagem 4 m fora, proa 4 graus", "NO AR", "decolar", along=100, cross=4, proa=4,
+                   mais={"altitude_ft": 20000}),
+        corre_solo("decolagem com motor 2 fraco: nem sai", "ABORTADA", "decolar", along=100, motor2=0.8,
+                   mais={"altitude_ft": 20000}),
+        corre_solo("decolagem desalinhada: recusa", "erro", "decolar", along=100, proa=15,
+                   mais={"altitude_ft": 20000}),
     ]
     print("%d de %d" % (sum(casos), len(casos)))
     sys.exit(0 if all(casos) else 1)

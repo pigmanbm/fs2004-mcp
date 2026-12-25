@@ -684,6 +684,8 @@ def build_server():
         arremete); desligar de novo devolve o comando ao piloto."""
         if pouso["thread"] is not None and pouso["thread"].is_alive():
             return {"erro": "ja existe um pouso em andamento", **pouso["sit"]}
+        if solo["thread"] is not None and solo["thread"].is_alive():
+            return {"erro": "decolagem ou taxi em andamento", **solo["sit"]}
         st = read_state()
         if not st["piloto_automatico"]["master"]:
             return {"erro": "ligue o piloto automatico antes"}
@@ -730,6 +732,343 @@ def build_server():
         pouso["parar"].set()
         time.sleep(0.6)
         return dict(pouso["sit"])
+
+    # ------------------------------------------------------------------
+    # Taxi e decolagem: malha fechada 10x por segundo, sem precisar de pausa
+    # ------------------------------------------------------------------
+    solo = {"thread": None, "parar": threading.Event(), "sit": {"fase": "nenhuma manobra ativa"}}
+    MANETES = (0x088C, 0x0924, 0x09BC, 0x0A54)
+
+    def _manete(x):
+        return [_w(off, "<h", int(_clamp(x, 0, 1) * 16384)) for off in MANETES]
+
+    def _freios(esq, dir_):
+        return [_w(0x0BC4, "<h", int(_clamp(esq, 0, 1) * 16383)), _w(0x0BC6, "<h", int(_clamp(dir_, 0, 1) * 16383))]
+
+    def _leme(x):
+        return _w(0x0BBA, "<h", int(RUDDER_SIGN * _clamp(x) * 16383))
+
+    def _na_pista(st, lat0, lon0, rumo):
+        """(m depois da cabeceira, m a direita do eixo, erro de proa em graus)."""
+        ux, uy = math.sin(math.radians(rumo)), math.cos(math.radians(rumo))
+        lat, lon = st["posicao"]["lat"], st["posicao"]["lon"]
+        dy = (lat - lat0) * 60 * 1852
+        dx = (lon - lon0) * 60 * 1852 * math.cos(math.radians((lat + lat0) / 2))
+        return dx * ux + dy * uy, dx * uy - dy * ux, (st["proa_verdadeira"] - rumo + 540) % 360 - 180
+
+    def _ganho_leme(gs):
+        # medido no Learjet 45: a roda do nariz responde muito ate ~50 kt e quase nada acima de 70
+        pts = ((10, 0.035), (30, 0.025), (50, 0.03), (70, 0.08), (90, 0.10), (130, 0.10))
+        if gs <= pts[0][0]:
+            return pts[0][1]
+        for (a, ga), (b, gb) in zip(pts, pts[1:]):
+            if gs <= b:
+                return ga + (gb - ga) * (gs - a) / (b - a)
+        return pts[-1][1]
+
+    class _Direcao:
+        """Leme que leva o aviao pra uma linha paralela ao eixo, amortecendo o giro."""
+
+        def __init__(self):
+            self.ant = None
+
+        def leme(self, desvio, erro_proa, gs):
+            agora = time.time()
+            giro = 0.0
+            if self.ant and agora > self.ant[0]:
+                giro = (erro_proa - self.ant[1] + 540) % 360 - 180
+                giro /= agora - self.ant[0]
+            self.ant = (agora, erro_proa)
+            v = max(gs, 5) * 0.5144
+            lim = 25 if gs < 15 else (12 if gs < 35 else 5)
+            alvo = _clamp(-math.degrees(math.atan2(desvio, 6 + 2.5 * v)), -lim, lim)
+            return _clamp(-(erro_proa - alvo + 0.7 * giro) * _ganho_leme(gs))
+
+    def _ler_solo(parar):
+        while not parar.is_set():
+            st = read_state()
+            if not st["pausado"]:
+                return st
+            time.sleep(0.3)
+        return None
+
+    def _loop_taxi(lat0, lon0, rumo, comp_m, lado, vel, parar, sit):
+        dire = _Direcao()
+        man = 0.25
+        etapa = "abrir"          # abrir -> volta1 -> retorno -> volta2 -> alinhar
+        pior = 0.0
+        t0 = time.time()
+        fs.process(writes=[_w(0x07BC, "<I", 0), _w(0x0BC8, "<H", 0), _w(0x0BD0, "<I", 0)])
+        inicio = None
+        while time.time() - t0 < 420:
+            st = _ler_solo(parar)
+            if st is None:
+                break
+            along, cross, herr = _na_pista(st, lat0, lon0, rumo)
+            gs = st["gs_kt"]
+            if inicio is None:
+                inicio = along
+                if abs(herr) > 90:
+                    etapa = "retorno"
+                elif along < 80:
+                    etapa = "alinhar"
+                elif comp_m - along < 60:
+                    etapa = "volta1"
+            pior = max(pior, abs(cross))
+            sit.update(fase=etapa, m_da_cabeceira=round(along), desvio_m=round(cross, 1),
+                       erro_proa=round(herr, 1), gs_kt=gs, pior_desvio_m=round(pior, 1))
+            if not st["no_chao"] or abs(cross) > 40 or along < -40 or along > comp_m + 40:
+                sit.update(fase="ABORTADO", motivo="fora da pista")
+                break
+            esq = dir_ = 0.0
+            herr_volta = (herr - 180 + 540) % 360 - 180      # erro em relacao ao sentido contrario
+            if etapa == "abrir":                             # abre pra esquerda antes da volta pela direita
+                leme, alvo_v = dire.leme(cross + lado, herr, gs), 10
+                if cross < -lado + 1.5 or along - inicio > 90 or comp_m - along < 45:
+                    etapa = "volta1"
+            elif etapa in ("volta1", "volta2"):
+                resta = herr_volta if etapa == "volta1" else herr
+                leme, alvo_v = 1.0, 6
+                dir_ = 0.35 if gs > 4 else 0.12
+                if -35 < resta < 20:                         # quase la: solta e deixa a direcao fina
+                    dire = _Direcao()
+                    etapa = "retorno" if etapa == "volta1" else "alinhar"
+                    marca = along
+                    continue
+            elif etapa == "retorno":                         # andando pro lado da cabeceira
+                resta_m = along - 45
+                alvo_v = _clamp(math.sqrt(max(0.0, resta_m) * 2 * 0.35) / 0.5144, 7, vel)
+                leme = dire.leme(-(cross - lado), herr_volta, gs)
+                if along < 45:
+                    etapa = "volta2"
+            else:                                            # alinhar
+                leme, alvo_v = dire.leme(cross, herr, gs), 7
+                if abs(cross) < 1.5 and abs(herr) < 1.0 and abs(leme) < 0.05:
+                    break
+                if along > 200:
+                    break
+            err_v = alvo_v - gs
+            man = _clamp(man + _clamp(err_v, -4, 4) * 0.004, 0, 0.5)
+            if err_v < -2:
+                man = min(man, 0.05)
+                f = _clamp((-err_v - 2) * 0.03, 0, 0.35)
+                esq, dir_ = max(esq, f), max(dir_, f)
+            fs.process(writes=_manete(man) + _freios(esq, dir_) + [_leme(leme)])
+            time.sleep(0.1)
+        # para e segura
+        fs.process(writes=_manete(0) + [_leme(0)] + _freios(0.4, 0.4))
+        t1 = time.time()
+        while time.time() - t1 < 15 and read_state()["gs_kt"] > 0.3:
+            time.sleep(0.2)
+        fs.process(writes=[_w(0x0BC8, "<H", 32767)] + _freios(0, 0))
+        st = read_state()
+        along, cross, herr = _na_pista(st, lat0, lon0, rumo)
+        sit.update(m_da_cabeceira=round(along), desvio_m=round(cross, 1), erro_proa=round(herr, 1),
+                   gs_kt=st["gs_kt"], pista_pela_frente_m=round(comp_m - along))
+        if parar.is_set():
+            sit["fase"] = "CANCELADO"
+        elif sit["fase"] != "ABORTADO":
+            sit["fase"] = "ALINHADO" if abs(cross) < 4 and abs(herr) < 3 else "PAROU DESALINHADO"
+
+    def _abortar_decolagem(st, sit, motivo):
+        sit.update(fase="ABORTADA", motivo=motivo)
+        fs.process(writes=_manete(0) + [_w(0x0BD0, "<I", 16383), _w(0x0BB2, "<h", 0)] + _freios(1, 1))
+
+    def _loop_decolar(lat0, lon0, rumo, comp_m, vr, alt, proa, vel, vs, flaps, parar, sit):
+        proa_pista = None
+        # 1) procedimento: freio, flap, 90%, motores estaveis
+        fs.process(writes=_freios(1, 1) + [
+            _w(0x0BC8, "<H", 32767), _w(0x0BD0, "<I", 0), _w(0x07BC, "<I", 0), _leme(0),
+            _w(0x0BB2, "<h", 0), _w(0x0BB6, "<h", 0), _w(0x0BC0, "<h", 0),
+            _w(0x0BDC, "<I", int(_clamp(flaps, 0, 1) * 16383))] + _manete(0.9))
+        sit["fase"] = "freio e 90%"
+        ant, t0, bons = None, time.time(), 0
+        while time.time() - t0 < 25:
+            time.sleep(0.5)
+            if parar.is_set():
+                fs.process(writes=_manete(0))
+                sit["fase"] = "CANCELADO"
+                return
+            n1, n2 = (struct.unpack("<H", b)[0] / 163.84 for b in fs.process(reads=[(0x0898, 2), (0x0930, 2)]))
+            sit.update(n1_motor1=round(n1, 1), n1_motor2=round(n2, 1))
+            bons = bons + 1 if ant and abs(n1 - ant[0]) < 0.4 and abs(n2 - ant[1]) < 0.4 and n1 > 55 else 0
+            ant = (n1, n2)
+            if bons >= 3:
+                break
+        if n1 < 55 or n2 < 55 or abs(n1 - n2) > 4:
+            fs.process(writes=_manete(0))
+            sit.update(fase="ABORTADA", motivo="motores nao estabilizaram iguais")
+            return
+        # 2) corrida
+        fs.process(writes=_manete(0.95) + [_w(0x0BC8, "<H", 0)] + _freios(0, 0))
+        dire = _Direcao()
+        t0 = time.time()
+        fase, prof, integ, pior = "corrida", 0.0, 0.0, 0.0
+        ant_p = None
+        rot_t = None
+        while True:
+            st = _ler_solo(parar)
+            if st is None:
+                break
+            along, cross, herr = _na_pista(st, lat0, lon0, rumo)
+            ias, gs, agl = st["ias_kt"], st["gs_kt"], st["altura_agl_ft"]
+            agora = time.time()
+            if proa_pista is None:
+                proa_pista = (rumo - ((st["proa_verdadeira"] - st["proa_mag"] + 540) % 360 - 180)) % 360
+            if st["no_chao"]:
+                pior = max(pior, abs(cross))
+            sit.update(fase=fase, ias_kt=ias, m_usados=round(along), desvio_m=round(cross, 1),
+                       pior_desvio_m=round(pior, 1), agl_ft=agl, arfagem=st["arfagem_graus"],
+                       inclinacao=st["inclinacao_graus"])
+            w = []
+            if st["no_chao"]:
+                w.append(_leme(dire.leme(cross, herr, gs)))
+                v = gs * 0.5144
+                para = along + v * v / (2 * 2.5) < comp_m - 60      # ainda da pra parar?
+                if fase == "corrida" and para:
+                    if abs(cross) > 10:
+                        _abortar_decolagem(st, sit, "saiu do eixo: %d m" % cross)
+                    elif agora - t0 > 8 and gs < 35:
+                        _abortar_decolagem(st, sit, "nao acelera")
+                    elif st["comandos"]["spoiler"] > 0.35:
+                        _abortar_decolagem(st, sit, "spoiler aberto")
+                    if sit["fase"] == "ABORTADA":
+                        while read_state()["gs_kt"] > 1 and not parar.is_set():
+                            st = read_state()
+                            along, cross, herr = _na_pista(st, lat0, lon0, rumo)
+                            fs.process(writes=[_leme(dire.leme(cross, herr, st["gs_kt"]))])
+                            time.sleep(0.1)
+                        fs.process(writes=[_w(0x0BC8, "<H", 32767), _w(0x0BD0, "<I", 0), _leme(0)] + _freios(0, 0))
+                        return
+            elif fase in ("corrida", "rotacao"):
+                fase = "subida inicial"
+                sit["saiu_do_chao_kt"] = ias
+                sit["pista_que_sobrou_m"] = round(comp_m - along)
+                w.append(_leme(0))
+            if fase == "corrida" and ias >= vr:
+                fase, rot_t = "rotacao", agora
+            if fase != "corrida":
+                # 3) nariz: sobe 3 graus por segundo ate 9, com amortecimento (sem tranco)
+                alvo = min(9.0, 3.0 * (agora - rot_t))
+                p = st["arfagem_graus"]
+                taxa = 0.0
+                if ant_p and agora > ant_p[0]:
+                    taxa = (p - ant_p[1]) / (agora - ant_p[0])
+                ant_p = (agora, p)
+                e = alvo - p
+                # no chao precisa de muito profundor; no ar, bem menos: alivia assim que sai
+                integ = _clamp(integ + e * 0.012, -0.3, 0.75 if st["no_chao"] else 0.25)
+                prof = _clamp(integ + e * 0.05 - taxa * 0.07, -0.4, 0.95)
+                asa = _clamp(-st["inclinacao_graus"] * 0.03, -0.5, 0.5)     # asas niveladas desde o chao
+                w += [_w(0x0BB2, "<h", int(ELEVATOR_SIGN * prof * 16383)),
+                      _w(0x0BB6, "<h", int(AILERON_SIGN * asa * 16383))]
+            if fase == "subida inicial":
+                if agl > 50 and st["vs_fpm"] > 300:
+                    w.append(_w(0x0BE8, "<I", 0))                           # trem
+                if agl > 400 and abs(st["inclinacao_graus"]) < 5:
+                    # 4) passa pro piloto automatico
+                    fs.process(writes=[
+                        _w(0x07CC, "<H", int(round(proa_pista / 360 * 65536)) % 65536), _w(0x07C8, "<I", 1),
+                        _w(0x07D4, "<I", int(alt / M2FT * 65536)), _w(0x07F2, "<h", int(vs)),
+                        _w(0x07BC, "<I", 1), _w(0x07D0, "<I", 1), _w(0x0808, "<I", 1),
+                        _w(0x07E2, "<H", int(vel)), _w(0x07DC, "<I", 1),
+                        _w(0x0BB2, "<h", 0), _w(0x0BB6, "<h", 0), _leme(0)])
+                    time.sleep(0.3)
+                    fs.process(writes=[_w(0x07F2, "<h", int(vs))])
+                    break
+            fs.process(writes=w)
+            time.sleep(0.08)
+        if parar.is_set():
+            fs.process(writes=[_w(0x0BB2, "<h", 0), _w(0x0BB6, "<h", 0), _leme(0)])
+            sit.update(fase="CANCELADO", motivo="pedido: o comando e seu")
+            return
+        # 5) limpa os flaps e toma a proa
+        t1 = time.time()
+        while time.time() - t1 < 90 and not parar.is_set():
+            st = read_state()
+            if st["ias_kt"] > vr + 40 or st["altura_agl_ft"] > 1500:
+                break
+            time.sleep(0.3)
+        w = [_w(0x0BDC, "<I", 0)]
+        if proa is not None:
+            w.append(_w(0x07CC, "<H", int(round((proa % 360) / 360 * 65536)) % 65536))
+        fs.process(writes=w)
+        st = read_state()
+        sit.update(fase="NO AR", ias_kt=st["ias_kt"], agl_ft=st["altura_agl_ft"], trem=st["comandos"]["trem"])
+
+    def _iniciar_solo(alvo, *args):
+        for d in (solo, pouso):
+            if d["thread"] is not None and d["thread"].is_alive():
+                return {"erro": "ja existe uma manobra em andamento", **d["sit"]}
+        fs.process(writes=[_w(0x0C1A, "<H", 256)])
+        solo["parar"] = threading.Event()
+        solo["sit"] = sit = {"fase": "iniciando"}
+
+        def roda():
+            try:
+                alvo(*args, solo["parar"], sit)
+            except Exception as e:
+                fs.process(writes=[_leme(0), _w(0x0BB2, "<h", 0), _w(0x0BB6, "<h", 0)])
+                sit.update(fase="ERRO", motivo=str(e))
+        solo["thread"] = threading.Thread(target=roda, daemon=True)
+        solo["thread"].start()
+        time.sleep(0.6)
+        return dict(sit)
+
+    @mcp.tool()
+    def taxiar(lat_cabeceira: float, lon_cabeceira: float, rumo_verdadeiro: float, comprimento_ft: float,
+               velocidade_kt: float = 20, folga_volta_m: float = 7) -> dict:
+        """Leva o aviao, que ja esta EM CIMA da pista, ate a cabeceira dada e alinha pra decolar:
+        abre pra esquerda, da meia-volta pela direita (leme todo e freio direito), volta pela pista,
+        vira de novo, alinha, para e puxa o freio. Nao conhece taxiways nem ve outros avioes.
+        Volta na hora: acompanhe com solo_situacao."""
+        st = read_state()
+        if not st["no_chao"]:
+            return {"erro": "o aviao nao esta no chao"}
+        along, cross, _ = _na_pista(st, lat_cabeceira, lon_cabeceira, rumo_verdadeiro)
+        comp = comprimento_ft * 0.3048
+        if abs(cross) > 25 or not -30 < along < comp + 30:
+            return {"erro": "o aviao nao esta em cima dessa pista (%d m da cabeceira, %d m do eixo)" % (along, cross)}
+        return _iniciar_solo(_loop_taxi, lat_cabeceira, lon_cabeceira, rumo_verdadeiro, comp,
+                             _clamp(folga_volta_m, 0, 12), _clamp(velocidade_kt, 8, 30))
+
+    @mcp.tool()
+    def decolar(lat_cabeceira: float, lon_cabeceira: float, rumo_verdadeiro: float, comprimento_ft: float,
+                altitude_ft: float, proa_mag: float | None = None, velocidade_rotacao_kt: float = 120,
+                velocidade_kt: float = 250, vs_fpm: int = 2000, flaps: float = 0.33) -> dict:
+        """Decola sozinho de um aviao ja alinhado: freio, 90%, confere os motores, solta, segura o
+        eixo, tira o nariz sem tranco, mantem as asas niveladas, recolhe o trem, liga o AP a 400 ft,
+        recolhe os flaps e toma a proa. Aborta sozinho enquanto ainda der pra parar.
+        Volta na hora: acompanhe com solo_situacao."""
+        st = read_state()
+        if not st["no_chao"]:
+            return {"erro": "o aviao nao esta no chao"}
+        along, cross, herr = _na_pista(st, lat_cabeceira, lon_cabeceira, rumo_verdadeiro)
+        if abs(cross) > 8 or abs(herr) > 6:
+            return {"erro": "desalinhado: %.1f m do eixo, %.1f graus de proa" % (cross, herr)}
+        comp = comprimento_ft * 0.3048
+        if comp - along < 900:
+            return {"erro": "so ha %d m de pista pela frente" % (comp - along)}
+        return _iniciar_solo(_loop_decolar, lat_cabeceira, lon_cabeceira, rumo_verdadeiro, comp,
+                             velocidade_rotacao_kt, altitude_ft, proa_mag, velocidade_kt, vs_fpm, flaps)
+
+    @mcp.tool()
+    def solo_situacao(esperar_s: float = 0) -> dict:
+        """Como esta o taxi ou a decolagem. esperar_s (ate 25): volta na hora se a fase mudar."""
+        fim = time.time() + _clamp(esperar_s, 0, 25)
+        antes = solo["sit"].get("fase")
+        while time.time() < fim and solo["thread"] is not None and solo["thread"].is_alive():
+            if solo["sit"].get("fase") != antes:
+                break
+            time.sleep(0.2)
+        return dict(solo["sit"])
+
+    @mcp.tool()
+    def solo_cancelar() -> dict:
+        """Interrompe o taxi (para e puxa o freio) ou a decolagem (solta os comandos: assuma ja)."""
+        solo["parar"].set()
+        time.sleep(0.6)
+        return dict(solo["sit"])
 
     @mcp.tool()
     def ler_offset(offset: str, tipo: str = "I", tamanho: int | None = None):
