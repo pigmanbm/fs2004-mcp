@@ -20,6 +20,7 @@ Este projeto é o campo de provas da ponte. A cada perna aparece uma situação 
 | 2 | São Paulo (SBSP) → Curitiba (SBBI) | 201 m | 1,6 m | 501 m |
 | 3 | Curitiba (SBBI) → Florianópolis (SBFL) | 674 m | 1,1 m | 754 m |
 | 4 | Florianópolis (SBFL) → Porto Alegre (SBPA) | 730 m | 0,3 m | 709 m |
+| 5 | Porto Alegre (SBPA) → Montevidéu (SUMU, Carrasco) | 437 m | 0,9 m | 1.216 m |
 
 Todas com o Learjet 45, com pouso automático e reverso. O toque é medido a partir da cabeceira.
 
@@ -104,3 +105,18 @@ O comandante achou as falhas aleatórias selecionadas no FS2004 (Aeronave → Fa
 Porto Alegre, pista 11, tanques cheios. O táxi parou a 0,6 m do eixo. A corrida ficou em até 0,7 m e o avião saiu do chão a 154 kt com as asas em 0,0°, até o AP assumir a uns 400 ft.
 
 O comandante percebeu que o Flight Director às vezes aparece ligado sem ninguém pedir. A ponte não mexe nele: tudo indica que o FS2004 liga o FD junto com o AP. O `estado` passou a mostrar.
+
+### Perna 5: o modo que fica armado
+
+Teste do comandante no FL280, com o piloto automático todo desligado:
+
+| O que ele fez | FD | AP | O avião |
+|---|---|---|---|
+| Girou a proa de 237 para 300 | apagado | desligado | nada |
+| Ligou o HDG | acendeu sozinho | desligado | não virou, embora o FD pedisse 25° de curva |
+
+Neste avião, no ar, o modo ligado sem o AP só desenha na tela. O comandante já viu um avião executar mesmo assim; falta testar no chão e em outros aviões.
+
+Em Carrasco, a `pousar` parou com o AP desligado, mas com HDG, ALT e FD ainda ligados. **Ficou:** ela passa a desarmar os modos ao parar.
+
+O toque foi a 437 m, com a pista a 105 ft. Em Florianópolis (19 ft) e Porto Alegre (11 ft) passou de 670 m, o que reforça que o toque longe é coisa de pista ao nível do mar.

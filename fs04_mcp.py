@@ -547,6 +547,8 @@ def build_server():
                            _w(0x0BD0, "<i", 0)]
                           + [_w(off, "<h", 0) for off in (0x088C, 0x0924, 0x09BC, 0x0A54)])
         if read_state()["no_chao"]:   # parado: AP fora, compensador no neutro, freio puxado
+            # modos do AP desarmados tambem: ficavam ligados na pista, prontos pra executar
+            fs.process(writes=[_w(off, "<I", 0) for off in (0x07C8, 0x07D0, 0x07DC, 0x07C4, 0x0800, 0x2EE0)])
             fs.process(writes=[_w(0x07BC, "<I", 0), _w(0x0808, "<I", 0), _w(0x0BC0, "<h", 0),
                                _w(0x0BC8, "<H", 32767)] + _zera_compensadores())
         st = read_state()
