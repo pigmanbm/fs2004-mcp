@@ -147,7 +147,7 @@ STATE_OFFSETS = [
     ("ap_master", 0x07BC, "<I"), ("ap_nav", 0x07C4, "<I"), ("ap_hdg", 0x07C8, "<I"),
     ("ap_hdg_val", 0x07CC, "<H"), ("ap_alt", 0x07D0, "<I"), ("ap_alt_val", 0x07D4, "<I"),
     ("ap_spd", 0x07DC, "<I"), ("ap_spd_val", 0x07E2, "<H"), ("ap_vs_val", 0x07F2, "<h"),
-    ("ap_apr", 0x0800, "<I"), ("ap_yd", 0x0808, "<I"),
+    ("ap_apr", 0x0800, "<I"), ("ap_yd", 0x0808, "<I"), ("spoiler", 0x0BD0, "<I"),
     ("com1", 0x034E, "<H"), ("nav1", 0x0350, "<H"), ("xpdr", 0x0354, "<H"),
     ("wind_kt", 0x0E90, "<H"), ("wind_dir", 0x0E92, "<H"), ("qnh", 0x0330, "<H"),
 ]
@@ -210,7 +210,12 @@ def read_state():
         "tas_kt": round(v["tas"] / 128, 1),
         "gs_kt": round(v["gs"] / 65536 * MS2KT, 1),
         "vs_fpm": round(v["vs"] / 256 * M2FT * 60),
-        "alarmes": {"estol": bool(v["stall"]), "sobrevelocidade": bool(v["overspeed"])},
+        "alarmes": {
+            "estol": bool(v["stall"]),
+            "sobrevelocidade": bool(v["overspeed"]),
+            # 4800 = armado; acima disso ja esta abrindo
+            "spoiler_aberto_no_ar": v["spoiler"] > 5000 and not v["onground"],
+        },
         "comandos": {
             "manete": round(v["throttle"] / 16384, 2),
             "flaps": round(v["flaps"] / 16383, 2),
@@ -220,6 +225,7 @@ def read_state():
             "aileron": round(AILERON_SIGN * v["ail"] / 16383, 2),
             "leme": round(RUDDER_SIGN * v["rud"] / 16383, 2),
             "compensador": round(v["trim"] / 16383, 2),
+            "spoiler": round(v["spoiler"] / 16383, 2),
         },
         "piloto_automatico": {
             "master": bool(v["ap_master"]),
@@ -311,9 +317,11 @@ def build_server():
         aileron: float | None = None,
         leme: float | None = None,
         compensador: float | None = None,
+        spoiler: float | None = None,
     ) -> dict:
         """Mexe nos comandos. manete e flaps de 0 a 1; trem 'baixo' ou 'cima';
-        profundor (+ puxa), aileron (+ direita), leme (+ direita) e compensador de -1 a 1.
+        profundor (+ puxa), aileron (+ direita), leme (+ direita) e compensador de -1 a 1;
+        spoiler de 0 (fechado) a 1 (todo aberto).
         Comandos de voo ficam na posicao ate serem mudados de novo.
         Atencao: joystick conectado pode sobrescrever os eixos."""
         w = []
@@ -337,6 +345,8 @@ def build_server():
             w.append(_w(0x0BBA, "<h", int(RUDDER_SIGN * _clamp(leme) * 16383)))
         if compensador is not None:
             w.append(_w(0x0BC0, "<h", int(_clamp(compensador) * 16383)))
+        if spoiler is not None:
+            w.append(_w(0x0BD0, "<I", int(_clamp(spoiler, 0, 1) * 16383)))
         if w:
             fs.process(writes=w)
             time.sleep(0.4)  # FS aplica a escrita no ciclo seguinte
@@ -543,7 +553,7 @@ def build_server():
         return w
 
     def _arremeter(st, elev_ft, rumo_mag, motivo, sit):
-        fs.process(writes=[_w(0x07F2, "<h", 1800), _w(0x07D4, "<I", int((elev_ft + 3000) / M2FT * 65536)),
+        fs.process(writes=[_w(0x07BC, "<I", 1), _w(0x0BD0, "<I", 0), _w(0x07F2, "<h", 1800), _w(0x07D4, "<I", int((elev_ft + 3000) / M2FT * 65536)),
                            _w(0x07CC, "<H", int(round((rumo_mag % 360) / 360 * 65536)) % 65536),
                            _w(0x07C8, "<I", 1), _w(0x07D0, "<I", 1), _w(0x07DC, "<I", 1)]
                    + _alvo_velocidade(st, 160))
@@ -557,6 +567,7 @@ def build_server():
         vs_ant = None
         fora = 0
         pior = 0.0
+        quedas = 0
         while not parar.is_set():
             st = read_state()
             if st["pausado"]:
@@ -568,8 +579,22 @@ def build_server():
                 sit.update(fase="crash")
                 return
             if not ap["master"]:
-                sit.update(fase="CANCELADO", motivo="piloto automatico desligado: o comando e seu")
-                return
+                # 1a queda pode ser esbarrao ou falha: religa e segue (ou arremete, se baixo).
+                # Desligou de novo: foi de proposito, o comando e do piloto.
+                quedas += 1
+                sit["quedas_do_ap"] = quedas
+                if quedas > 1:
+                    sit.update(fase="CANCELADO", motivo="piloto automatico desligado 2 vezes: o comando e seu")
+                    return
+                fs.process(writes=[_w(0x07BC, "<I", 1)])
+                if arremeter and st["altitude_ft"] - elev < 500:
+                    _arremeter(st, elev, rumo - ((st["proa_verdadeira"] - st["proa_mag"] + 540) % 360 - 180),
+                               "piloto automatico caiu a %d ft" % (st["altitude_ft"] - elev), sit)
+                    return
+                sit["aviso"] = "o piloto automatico caiu e foi religado"
+                vs_ant = None
+                time.sleep(0.25)
+                continue
             lat, lon = st["posicao"]["lat"], st["posicao"]["lon"]
             dy = (lat - lat0) * 60 * 1852
             dx = (lon - lon0) * 60 * 1852 * math.cos(math.radians((lat + lat0) / 2))
@@ -655,7 +680,8 @@ def build_server():
         reverso e freio. Chamar com o AP ligado, ate ~15 nm da pista, desvio menor que ~2 km e
         proa a menos de ~40 graus do rumo; abaixo da rampa ele segue nivelado ate cruza-la.
         Poe o simulador em 1x. Volta na hora: acompanhe com pousar_situacao. Trem e flaps sao
-        por conta de quem chama. Desligar o AP devolve o comando ao piloto."""
+        por conta de quem chama. Se o AP cair uma vez, religa sozinho (abaixo de 500 ft,
+        arremete); desligar de novo devolve o comando ao piloto."""
         if pouso["thread"] is not None and pouso["thread"].is_alive():
             return {"erro": "ja existe um pouso em andamento", **pouso["sit"]}
         st = read_state()
@@ -683,8 +709,19 @@ def build_server():
         return dict(sit)
 
     @mcp.tool()
-    def pousar_situacao() -> dict:
-        """Como esta o pouso automatico (fase, distancia, desvio, rampa, resultado final)."""
+    def pousar_situacao(esperar_s: float = 0) -> dict:
+        """Como esta o pouso automatico (fase, distancia, desvio, rampa, resultado final).
+        esperar_s (ate 25): segura a resposta esse tempo, mas volta NA HORA se a fase mudar
+        ou se o piloto automatico cair. Melhor que esperar as cegas entre consultas."""
+        fim = time.time() + _clamp(esperar_s, 0, 25)
+        antes = (pouso["sit"].get("fase"), pouso["sit"].get("quedas_do_ap"))
+        while time.time() < fim:
+            t = pouso["thread"]
+            if t is None or not t.is_alive():
+                break
+            if (pouso["sit"].get("fase"), pouso["sit"].get("quedas_do_ap")) != antes:
+                break
+            time.sleep(0.2)
         return dict(pouso["sit"])
 
     @mcp.tool()

@@ -53,7 +53,7 @@ Nada de terceiros vem neste repositório: baixe cada um da página do autor. O p
 |---|---|
 | `estado` | Posição, altitude, proa, velocidades, comandos, AP, rádios e meteo |
 | `piloto_automatico` | Liga e desliga modos e ajusta proa, altitude, razão e velocidade |
-| `comandos` | Manete, flaps, trem, freio, profundor, aileron, leme e compensador |
+| `comandos` | Manete, flaps, trem, freio, profundor, aileron, leme, compensador e spoiler |
 | `pulso` | Aplica um comando por alguns segundos e volta ao neutro |
 | `radios` | COM1, NAV1 e transponder |
 | `pausa` | Pausa e despausa |
@@ -98,7 +98,15 @@ A ponte não abre o `r5.csv` sozinha: o Claude, ou você, procura a pista no arq
 
 ### Arremetida
 
-Por padrão o `pousar` arremete se a aproximação ficar instável. Desligar o piloto automático devolve o comando ao piloto.
+Por padrão o `pousar` arremete se a aproximação ficar instável.
+
+Se o piloto automático cair durante o pouso:
+
+- **1ª vez, acima de 500 ft:** religa sozinho, avisa e continua.
+- **1ª vez, abaixo de 500 ft:** religa e arremete.
+- **2ª vez:** entende que foi de propósito e devolve o comando ao piloto.
+
+Para acompanhar, chame `pousar_situacao` com `esperar_s`: ela segura a resposta e volta na hora se a fase mudar ou o AP cair.
 
 ## Por que esses números
 
@@ -113,6 +121,8 @@ Os valores do pouso vieram de voo, não de manual. No diário são 13 voos entre
 | Recife → Campina Grande: parou ~300 m além do fim da pista | Freio calculado pela pista que sobra, spoilers e nariz alinhado ainda no ar |
 | Marselha → Roma: motor cortado a 143 ft, tocou ~3 m antes da cabeceira | Mira 300 m dentro da pista, arredondamento a 35 ft e corte só abaixo de 20 ft, já sobre a pista |
 | Brasília → Campina Grande, Legacy: o painel trocou o alvo de velocidade para Mach | O pouso automático manda o equivalente em Mach quando o painel ignora o valor em nós |
+| Rio → Guarulhos: o AP foi desligado de propósito a 6,7 nm, como teste. A ferramenta largou o comando sem avisar, o avião desceu solto e cruzou a cabeceira 40 m à direita. Arremetida, com 13 ft no ponto mais baixo lido | `pousar` religa o AP ou arremete; `pousar_situacao` ganhou `esperar_s`, que avisa na hora |
+| Congonhas → Curitiba: spoilers abertos na subida, com a velocidade caindo a 208 kt em vez de subir a 280 (origem ainda não descoberta) | `estado` mostra `spoiler` e o alarme `spoiler_aberto_no_ar`; `comandos` ganhou `spoiler` |
 
 O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 
@@ -120,6 +130,10 @@ O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 |---|---|---|
 | Resultado | Fora da pista | Na pista |
 | Onde parou | ~300 m além do fim | 561 m antes do fim |
+
+## Testes sem o simulador
+
+`python testes/simulador.py` roda o pouso automático num avião simplificado, sem Windows nem FS2004. São 10 casos: vento, rajada, painel em Mach, chegada alta ou torta e queda do piloto automático. A física é grosseira: serve para pegar erro de lógica, não para calibrar pouso.
 
 ## Cuidados
 
