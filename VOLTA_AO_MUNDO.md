@@ -22,6 +22,7 @@ Este projeto é o campo de provas da ponte. A cada perna aparece uma situação 
 | 4 | Florianópolis (SBFL) → Porto Alegre (SBPA) | 730 m | 0,3 m | 709 m |
 | 5 | Porto Alegre (SBPA) → Montevidéu (SUMU, Carrasco) | 437 m | 0,9 m | 1.216 m |
 | 6 | Montevidéu: Carrasco (SUMU) → Melilla (SUAA) | 201 m | 0,2 m | 408 m |
+| 7 | Montevidéu (SUAA) → Buenos Aires (SABE, Aeroparque) | 657 m | 0,6 m | 604 m |
 
 Todas com o Learjet 45, com pouso automático e reverso. O toque é medido a partir da cabeceira.
 
@@ -129,3 +130,19 @@ Melilla tem 1.252 m, a pista mais curta até aqui. Com `mira_m=200`, o avião to
 **Regra do comandante:** em pista curta, a mira pode descer até uns 150 m, mas o toque nunca pode ser antes de 50 m depois da cabeceira. Em Roma o avião tocou 3 m antes dela.
 
 **Ficou:** a `decolar` desarma todos os modos do AP antes da corrida, e não só o HDG. O ALT tinha ficado ligado desde o pouso.
+
+### Perna 7: por que segurar no freio
+
+Saída de Melilla, 1.252 m: com freio, 90% e rotação a 120 kt, o avião saiu do chão com 293 m de pista sobrando.
+
+A explicação do procedimento é de um instrutor do comandante: é como estacionar o carro num lugar pouco confiável, já pronto para sair rápido numa emergência. Vale para qualquer pista, e não só para as curtas. Com o motor já cheio, o avião acelera desde o primeiro metro; e, se algo estiver errado, a descoberta acontece parado. O número exato (80% ou 90%) importa menos.
+
+### Perna 7: tráfego de frente
+
+Em Aeroparque o vento estava calmo e o tráfego do FS2004 usava a pista no sentido contrário. Um avião pousou de frente uns 4 minutos antes, e outro (N31856) estava na final oposta durante o nosso pouso.
+
+O comandante preferiu não pausar, para ver o que o FS2004 faria. Com o Learjet parado na pista, o outro avião desceu até uns 200 ft e arremeteu sozinho.
+
+**Em aberto:** a `pousar` não enxerga tráfego. Hoje quem confere é o Claude, lendo as tabelas do FSUIPC. Também falta escolher a pista pelo sentido que o tráfego está usando.
+
+O toque foi a 657 m, em mais uma pista quase ao nível do mar (18 ft).
