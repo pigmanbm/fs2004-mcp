@@ -912,6 +912,7 @@ def build_server():
         # 0) nada armado pra um lado: AP e yaw damper fora, rumo do AP = rumo da pista
         fs.process(writes=_zera_compensadores() + [
             _w(0x07BC, "<I", 0), _w(0x0808, "<I", 0), _w(0x07C8, "<I", 0),
+            _w(0x07D0, "<I", 0), _w(0x07DC, "<I", 0), _w(0x07C4, "<I", 0), _w(0x0800, "<I", 0),
             _w(0x07CC, "<H", int(round(proa_pista / 360 * 65536)) % 65536)])
         # 1) procedimento: freio, flap, 90%, motores estaveis
         fs.process(writes=_freios(1, 1) + [

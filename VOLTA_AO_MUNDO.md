@@ -21,6 +21,7 @@ Este projeto é o campo de provas da ponte. A cada perna aparece uma situação 
 | 3 | Curitiba (SBBI) → Florianópolis (SBFL) | 674 m | 1,1 m | 754 m |
 | 4 | Florianópolis (SBFL) → Porto Alegre (SBPA) | 730 m | 0,3 m | 709 m |
 | 5 | Porto Alegre (SBPA) → Montevidéu (SUMU, Carrasco) | 437 m | 0,9 m | 1.216 m |
+| 6 | Montevidéu: Carrasco (SUMU) → Melilla (SUAA) | 201 m | 0,2 m | 408 m |
 
 Todas com o Learjet 45, com pouso automático e reverso. O toque é medido a partir da cabeceira.
 
@@ -120,3 +121,11 @@ Neste avião, no ar, o modo ligado sem o AP só desenha na tela. O comandante j�
 Em Carrasco, a `pousar` parou com o AP desligado, mas com HDG, ALT e FD ainda ligados. **Ficou:** ela passa a desarmar os modos ao parar.
 
 O toque foi a 437 m, com a pista a 105 ft. Em Florianópolis (19 ft) e Porto Alegre (11 ft) passou de 670 m, o que reforça que o toque longe é coisa de pista ao nível do mar.
+
+### Perna 6: pista curta
+
+Melilla tem 1.252 m, a pista mais curta até aqui. Com `mira_m=200`, o avião tocou a 201 m da cabeceira.
+
+**Regra do comandante:** em pista curta, a mira pode descer até uns 150 m, mas o toque nunca pode ser antes de 50 m depois da cabeceira. Em Roma o avião tocou 3 m antes dela.
+
+**Ficou:** a `decolar` desarma todos os modos do AP antes da corrida, e não só o HDG. O ALT tinha ficado ligado desde o pouso.
