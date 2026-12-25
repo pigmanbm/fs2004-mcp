@@ -23,6 +23,7 @@ Este projeto é o campo de provas da ponte. A cada perna aparece uma situação 
 | 5 | Porto Alegre (SBPA) → Montevidéu (SUMU, Carrasco) | 437 m | 0,9 m | 1.216 m |
 | 6 | Montevidéu: Carrasco (SUMU) → Melilla (SUAA) | 201 m | 0,2 m | 408 m |
 | 7 | Montevidéu (SUAA) → Buenos Aires (SABE, Aeroparque) | 657 m | 0,6 m | 604 m |
+| 8 | Buenos Aires (SABE) → Comodoro Rivadavia (SAVC) | 304 m | 2,3 m | 1.434 m |
 
 Todas com o Learjet 45, com pouso automático e reverso. O toque é medido a partir da cabeceira.
 
@@ -146,3 +147,23 @@ O comandante preferiu não pausar, para ver o que o FS2004 faria. Com o Learjet 
 **Em aberto:** a `pousar` não enxerga tráfego. Hoje quem confere é o Claude, lendo as tabelas do FSUIPC. Também falta escolher a pista pelo sentido que o tráfego está usando.
 
 O toque foi a 657 m, em mais uma pista quase ao nível do mar (18 ft).
+
+### Perna 8: subir pesado
+
+Com os tanques cheios e o AP pedindo de 1.400 a 1.800 ft/min acima de 30.000 ft, a velocidade caiu de 241 para 204 kt com a manete em 92%. Quem viu primeiro foi o comandante. Nivelado no FL390, o avião recuperou os 235 kt com 68% de manete.
+
+**Lição:** acima de 30.000 ft, reduzir a razão de subida antes de a velocidade começar a cair.
+
+### Perna 8: pausa e velocidade do simulador
+
+O FS2004 parecia pausar a cada Alt+Tab. Em uma dessas pausas o simulador estava em 4x; ao voltar, o avião passou do eixo da final antes de o Claude perceber.
+
+**Lição:** depois de uma pausa, conferir posição e velocidade do simulador antes de qualquer outra coisa.
+
+### Perna 8: a luz do trem
+
+O comandante viu o Master Caution e a luz GEAR acenderem e apagarem sozinhos, com o trem recolhido. As falhas estavam zeradas e as três rodas baixaram e travaram normalmente.
+
+**Hipótese, ainda sem teste:** aviso de trem recolhido com a manete reduzida, que o AP leva a zero nas descidas.
+
+O toque em Comodoro (190 ft) foi a 304 m, com a mira em 300. Longe do nível do mar, a mira é obedecida.
