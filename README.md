@@ -132,6 +132,7 @@ Os valores do pouso vieram de voo, não de manual. No diário são 13 voos entre
 | Rio → Guarulhos: o AP foi desligado de propósito a 6,7 nm, como teste. A ferramenta largou o comando sem avisar, o avião desceu solto e cruzou a cabeceira 40 m à direita. Arremetida, com 13 ft no ponto mais baixo lido | `pousar` religa o AP ou arremete; `pousar_situacao` ganhou `esperar_s`, que avisa na hora |
 | Congonhas → Curitiba: spoilers abertos na subida, com a velocidade caindo a 208 kt em vez de subir a 280 (origem ainda não descoberta) | `estado` mostra `spoiler` e o alarme `spoiler_aberto_no_ar`; `comandos` ganhou `spoiler` |
 | São Paulo, Curitiba e Florianópolis: tocou no eixo e ziguezagueou na frenagem. O desvio ficou em até 1,6 m, mas o nariz abria uns 8° para cada lado abaixo de 30 kt | Leme conforme a velocidade, e só quando passa de 3 m do eixo ou 1,5° de proa. Tocou alinhado, rola reto |
+| Florianópolis: na primeira decolagem automática, tombou 72° à esquerda logo ao sair do chão e raspou a asa. O compensador de aileron estava em −17% (quem girou ainda não se sabe) | `decolar` zera os compensadores, tira AP e yaw damper, põe o rumo do AP na pista e segura as asas com mais força; `estado` mostra `compensador_aileron` e o alarme `compensador_lateral_torto` |
 
 O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 
@@ -142,13 +143,13 @@ O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 
 ## Testes sem o simulador
 
-`python testes/simulador.py` roda pouso, táxi e decolagem num avião simplificado, sem Windows nem FS2004. São 24 casos: pouso com vento, rajada, painel em Mach, chegada alta ou torta e queda do piloto automático; táxi, alinhamento, decolagem torta e motor fraco. A física é grosseira: serve para pegar erro de lógica, não para calibrar pouso.
+`python testes/simulador.py` roda pouso, táxi e decolagem num avião simplificado, sem Windows nem FS2004. São 26 casos: pouso com vento, rajada, painel em Mach, chegada alta ou torta e queda do piloto automático; táxi, alinhamento, decolagem torta, compensador esquecido e motor fraco. A física é grosseira: serve para pegar erro de lógica, não para calibrar pouso.
 
 ## Cuidados
 
 - Não cancele o pouso abaixo de 100 ft: na fase final o cancelamento zera as manetes. Deixe terminar ou assuma antes.
 - `taxiar` só anda em cima da pista: não conhece taxiways nem enxerga outros aviões.
-- `taxiar` e `decolar` foram testados na bancada, mas ainda não voaram no FS2004.
+- `taxiar` voou uma vez no FS2004 (Florianópolis: parou a 0,7 m do eixo e 0,5° da proa). `decolar` voou uma vez, tombou depois de sair do chão e foi corrigido; a correção só passou na bancada.
 - Pista perto do nível do mar: o avião pode flutuar e tocar mais longe.
 - Joystick conectado pode brigar com os eixos.
 - `escrever_offset` escreve em qualquer offset, sem validar. Offset errado pode travar o simulador.

@@ -148,6 +148,7 @@ STATE_OFFSETS = [
     ("ap_hdg_val", 0x07CC, "<H"), ("ap_alt", 0x07D0, "<I"), ("ap_alt_val", 0x07D4, "<I"),
     ("ap_spd", 0x07DC, "<I"), ("ap_spd_val", 0x07E2, "<H"), ("ap_vs_val", 0x07F2, "<h"),
     ("ap_apr", 0x0800, "<I"), ("ap_yd", 0x0808, "<I"), ("spoiler", 0x0BD0, "<I"),
+    ("trim_ail", 0x2EB0, "<d"), ("trim_leme", 0x2EC0, "<d"),
     ("com1", 0x034E, "<H"), ("nav1", 0x0350, "<H"), ("xpdr", 0x0354, "<H"),
     ("wind_kt", 0x0E90, "<H"), ("wind_dir", 0x0E92, "<H"), ("qnh", 0x0330, "<H"),
 ]
@@ -175,6 +176,12 @@ def freq_to_bcd(f):
 
 def _w(off, fmt, value):
     return (off, struct.pack(fmt, value))
+
+
+def _zera_compensadores():
+    """Compensadores de aileron e de leme no meio. Um aileron esquecido em -17% tombou o
+    Learjet 72 graus na decolagem de Florianopolis (25/12/2026)."""
+    return [_w(0x2EB0, "<d", 0.0), _w(0x2EC0, "<d", 0.0)]
 
 
 def _clamp(x, lo=-1.0, hi=1.0):
@@ -215,6 +222,8 @@ def read_state():
             "sobrevelocidade": bool(v["overspeed"]),
             # 4800 = armado; acima disso ja esta abrindo
             "spoiler_aberto_no_ar": v["spoiler"] > 5000 and not v["onground"],
+            # com o AP ligado ninguem percebe; ao desligar, o aviao tomba sozinho
+            "compensador_lateral_torto": abs(v["trim_ail"]) > 0.02 or abs(v["trim_leme"]) > 0.02,
         },
         "comandos": {
             "manete": round(v["throttle"] / 16384, 2),
@@ -225,6 +234,8 @@ def read_state():
             "aileron": round(AILERON_SIGN * v["ail"] / 16383, 2),
             "leme": round(RUDDER_SIGN * v["rud"] / 16383, 2),
             "compensador": round(v["trim"] / 16383, 2),
+            "compensador_aileron": round(v["trim_ail"], 3),
+            "compensador_leme": round(v["trim_leme"], 3),
             "spoiler": round(v["spoiler"] / 16383, 2),
         },
         "piloto_automatico": {
@@ -317,10 +328,12 @@ def build_server():
         aileron: float | None = None,
         leme: float | None = None,
         compensador: float | None = None,
+        compensador_aileron: float | None = None,
+        compensador_leme: float | None = None,
         spoiler: float | None = None,
     ) -> dict:
         """Mexe nos comandos. manete e flaps de 0 a 1; trem 'baixo' ou 'cima';
-        profundor (+ puxa), aileron (+ direita), leme (+ direita) e compensador de -1 a 1;
+        profundor (+ puxa), aileron (+ direita), leme (+ direita) e compensadores de -1 a 1;
         spoiler de 0 (fechado) a 1 (todo aberto).
         Comandos de voo ficam na posicao ate serem mudados de novo.
         Atencao: joystick conectado pode sobrescrever os eixos."""
@@ -345,6 +358,10 @@ def build_server():
             w.append(_w(0x0BBA, "<h", int(RUDDER_SIGN * _clamp(leme) * 16383)))
         if compensador is not None:
             w.append(_w(0x0BC0, "<h", int(_clamp(compensador) * 16383)))
+        if compensador_aileron is not None:
+            w.append(_w(0x2EB0, "<d", _clamp(compensador_aileron)))
+        if compensador_leme is not None:
+            w.append(_w(0x2EC0, "<d", _clamp(compensador_leme)))
         if spoiler is not None:
             w.append(_w(0x0BD0, "<I", int(_clamp(spoiler, 0, 1) * 16383)))
         if w:
@@ -529,7 +546,8 @@ def build_server():
                            _w(0x0BD0, "<i", 0)]
                           + [_w(off, "<h", 0) for off in (0x088C, 0x0924, 0x09BC, 0x0A54)])
         if read_state()["no_chao"]:   # parado: AP fora, compensador no neutro, freio puxado
-            fs.process(writes=[_w(0x07BC, "<I", 0), _w(0x0BC0, "<h", 0), _w(0x0BC8, "<H", 32767)])
+            fs.process(writes=[_w(0x07BC, "<I", 0), _w(0x0808, "<I", 0), _w(0x0BC0, "<h", 0),
+                               _w(0x0BC8, "<H", 32767)] + _zera_compensadores())
         st = read_state()
         res = {
             "desvio_inicial_m": log[0] if log else None,
@@ -562,7 +580,7 @@ def build_server():
         return w
 
     def _arremeter(st, elev_ft, rumo_mag, motivo, sit):
-        fs.process(writes=[_w(0x07BC, "<I", 1), _w(0x0BD0, "<I", 0), _w(0x07F2, "<h", 1800), _w(0x07D4, "<I", int((elev_ft + 3000) / M2FT * 65536)),
+        fs.process(writes=_zera_compensadores() + [_w(0x07BC, "<I", 1), _w(0x0BD0, "<I", 0), _w(0x07F2, "<h", 1800), _w(0x07D4, "<I", int((elev_ft + 3000) / M2FT * 65536)),
                            _w(0x07CC, "<H", int(round((rumo_mag % 360) / 360 * 65536)) % 65536),
                            _w(0x07C8, "<I", 1), _w(0x07D0, "<I", 1), _w(0x07DC, "<I", 1)]
                    + _alvo_velocidade(st, 160))
@@ -885,7 +903,13 @@ def build_server():
         fs.process(writes=_manete(0) + [_w(0x0BD0, "<I", 16383), _w(0x0BB2, "<h", 0)] + _freios(1, 1))
 
     def _loop_decolar(lat0, lon0, rumo, comp_m, vr, alt, proa, vel, vs, flaps, parar, sit):
-        proa_pista = None
+        st = read_state()
+        proa_pista = (rumo - ((st["proa_verdadeira"] - st["proa_mag"] + 540) % 360 - 180)) % 360
+        sit["compensador_aileron_antes"] = st["comandos"]["compensador_aileron"]
+        # 0) nada armado pra um lado: AP e yaw damper fora, rumo do AP = rumo da pista
+        fs.process(writes=_zera_compensadores() + [
+            _w(0x07BC, "<I", 0), _w(0x0808, "<I", 0), _w(0x07C8, "<I", 0),
+            _w(0x07CC, "<H", int(round(proa_pista / 360 * 65536)) % 65536)])
         # 1) procedimento: freio, flap, 90%, motores estaveis
         fs.process(writes=_freios(1, 1) + [
             _w(0x0BC8, "<H", 32767), _w(0x0BD0, "<I", 0), _w(0x07BC, "<I", 0), _leme(0),
@@ -914,8 +938,9 @@ def build_server():
         dire = _Direcao()
         t0 = time.time()
         fase, prof, integ, pior = "corrida", 0.0, 0.0, 0.0
-        ant_p = None
+        ant_p = ant_b = None
         rot_t = None
+        integ_asa = 0.0
         while True:
             st = _ler_solo(parar)
             if st is None:
@@ -923,8 +948,6 @@ def build_server():
             along, cross, herr = _na_pista(st, lat0, lon0, rumo)
             ias, gs, agl = st["ias_kt"], st["gs_kt"], st["altura_agl_ft"]
             agora = time.time()
-            if proa_pista is None:
-                proa_pista = (rumo - ((st["proa_verdadeira"] - st["proa_mag"] + 540) % 360 - 180)) % 360
             if st["no_chao"]:
                 pior = max(pior, abs(cross))
             sit.update(fase=fase, ias_kt=ias, m_usados=round(along), desvio_m=round(cross, 1),
@@ -969,7 +992,13 @@ def build_server():
                 # no chao precisa de muito profundor; no ar, bem menos: alivia assim que sai
                 integ = _clamp(integ + e * 0.012, -0.3, 0.75 if st["no_chao"] else 0.25)
                 prof = _clamp(integ + e * 0.05 - taxa * 0.07, -0.4, 0.95)
-                asa = _clamp(-st["inclinacao_graus"] * 0.03, -0.5, 0.5)     # asas niveladas desde o chao
+                # asas niveladas desde o chao: o integral segura um puxao constante pra um lado
+                b, giro = st["inclinacao_graus"], 0.0
+                if ant_b and agora > ant_b[0]:
+                    giro = (b - ant_b[1]) / (agora - ant_b[0])
+                ant_b = (agora, b)
+                integ_asa = _clamp(integ_asa - b * 0.003, -0.4, 0.4)
+                asa = _clamp(integ_asa - b * 0.04 - giro * 0.015, -1, 1)
                 w += [_w(0x0BB2, "<h", int(ELEVATOR_SIGN * prof * 16383)),
                       _w(0x0BB6, "<h", int(AILERON_SIGN * asa * 16383))]
             if fase == "subida inicial":

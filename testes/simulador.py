@@ -201,7 +201,7 @@ class SimSolo:
     PISTA = (-25.399315, -49.234463, 158.48, 3056.0, 4704)   # Curitiba Bacacheri 18
     VAR = -15.8
 
-    def __init__(s, along, cross, proa, motor2=1.0, tomba=-6.0, spoiler=0, resposta=1.0):
+    def __init__(s, along, cross, proa, motor2=1.0, tomba=-6.0, spoiler=0, resposta=1.0, trim_ail=0.0):
         s.resposta = resposta     # 1 = Lear medido; mais ou menos = outro aviao
         lat0, lon0, rumo, elev, _ = s.PISTA
         r = math.radians(rumo)
@@ -214,7 +214,7 @@ class SimSolo:
         s.leme_real = s.potencia = 0.0
         s.motor2, s.tomba = motor2, tomba
         s.o = {"thr": 0, "leme": 0, "prof": 0, "ail": 0, "be": 0, "bd": 0, "park": 1, "spo": spoiler,
-               "flap": 0, "trem": 16383, "ap": 0, "hdg": 0, "alt": 0, "vs": 0, "spd": 0, "hh": 0, "ah": 0, "sh": 0}
+               "flap": 0, "trem": 16383, "ap": 0, "hdg": 0, "alt": 0, "vs": 0, "spd": 0, "hh": 0, "ah": 0, "sh": 0, "ta": trim_ail, "tl": 0.0}
         s.on = 1
         s.max_pitch = s.max_bank = 0.0
 
@@ -261,7 +261,7 @@ class SimSolo:
             else:
                 s.taxa += (q * o["prof"] * 14 - 0.6 * q * s.pitch * 0.25 - s.taxa * 1.4) * dt
                 s.pitch += s.taxa * dt
-                s.giro_bank += (o["ail"] * 40 * q + s.tomba * 0.4 - s.giro_bank * 1.5) * dt
+                s.giro_bank += ((o["ail"] + o["ta"]) * 40 * q + s.tomba * 0.4 - s.giro_bank * 1.5) * dt
                 s.bank += s.giro_bank * dt
                 s.vs += (s.v / K * 101.27 * math.sin(math.radians(s.pitch - 3.0)) - s.vs) * dt * 0.8
             s.hdg += math.degrees(9.81 * math.tan(math.radians(s.bank)) / max(s.v, 40)) * dt
@@ -280,7 +280,8 @@ class SimSolo:
                  0x0BC8: ("park", "<H", 1), 0x0BD0: ("spo", "<I", 1), 0x0BDC: ("flap", "<I", 1),
                  0x0BE8: ("trem", "<I", 1), 0x07BC: ("ap", "<I", 1), 0x07CC: ("hdg", "<H", 65536 / 360),
                  0x07D4: ("alt", "<I", 65536 / M2), 0x07F2: ("vs", "<h", 1), 0x07E2: ("spd", "<H", 1),
-                 0x07C8: ("hh", "<I", 1), 0x07D0: ("ah", "<I", 1), 0x07DC: ("sh", "<I", 1)}
+                 0x07C8: ("hh", "<I", 1), 0x07D0: ("ah", "<I", 1), 0x07DC: ("sh", "<I", 1),
+                 0x2EB0: ("ta", "<d", 1), 0x2EC0: ("tl", "<d", 1)}
         for off, b in writes:
             if off in nomes:
                 n, f, d = nomes[off]
@@ -295,8 +296,9 @@ class SimSolo:
              0x0366: ("<H", s.on), 0x0898: ("<H", n1 * 163.84), 0x0930: ("<H", n1 * s.motor2 * 163.84),
              0x034E: ("<H", 0x2000), 0x0350: ("<H", 0x1000)}
         for off, (n, f, d) in nomes.items():
-            v[off] = (f, max(0, o[n] * d) if f != "<h" else o[n] * d)
-        return [struct.pack(v[of][0], int(v[of][1])) if of in v else bytes(n) for of, n in reads]
+            v[off] = (f, max(0, o[n] * d) if f not in ("<h", "<d") else o[n] * d)
+        return [struct.pack(v[of][0], v[of][1] if v[of][0] == "<d" else int(v[of][1])) if of in v else bytes(n)
+                for of, n in reads]
 
 
 def corre_solo(nome, espera, quem, along=0, cross=0, proa=0, mais=None, **k):
@@ -325,7 +327,7 @@ def corre_solo(nome, espera, quem, along=0, cross=0, proa=0, mais=None, **k):
         ok = q["pior_desvio_m"] <= 15 and q["pista_pela_frente_m"] > 1200
     if espera == "NO AR" and ok:
         q["arfagem_max"], q["inclinacao_max"] = round(s.max_pitch, 1), round(s.max_bank, 1)
-        ok = q["pior_desvio_m"] < 5 and s.max_pitch < 14 and q["pista_que_sobrou_m"] > 250
+        ok = q["pior_desvio_m"] < 5 and s.max_pitch < 14 and s.max_bank < 26 and q["pista_que_sobrou_m"] > 250
     campos = ("erro", "fase", "motivo", "desvio_m", "erro_proa", "pior_desvio_m", "pista_pela_frente_m",
               "saiu_do_chao_kt", "pista_que_sobrou_m", "arfagem_max", "inclinacao_max")
     print("OK   " if ok else "FALHA", nome, {c: q[c] for c in campos if c in q})
@@ -394,6 +396,10 @@ if __name__ == "__main__":
                    mais={"altitude_ft": 20000, "proa_mag": 183}),
         corre_solo("decolagem 4 m fora, proa 4 graus", "NO AR", "decolar", along=100, cross=4, proa=4,
                    mais={"altitude_ft": 20000}),
+        corre_solo("decolagem com compensador de aileron em -17% (Florianopolis)", "NO AR", "decolar", along=100,
+                   trim_ail=-0.1728, mais={"altitude_ft": 20000}),
+        corre_solo("decolagem com puxao forte pra esquerda que ninguem zerou", "NO AR", "decolar", along=100,
+                   tomba=-30.0, mais={"altitude_ft": 20000}),
         corre_solo("decolagem com motor 2 fraco: nem sai", "ABORTADA", "decolar", along=100, motor2=0.8,
                    mais={"altitude_ft": 20000}),
         corre_solo("decolagem desalinhada: recusa", "erro", "decolar", along=100, proa=15,

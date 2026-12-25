@@ -69,3 +69,21 @@ Duas lições:
 
 - **A bancada estava boazinha demais.** Com o código que voou, ela não mostrava o defeito. Foi calibrada com as respostas do leme medidas em Curitiba até errar igual ao FS2004 (4 a 9 zigue-zagues). Só depois disso a correção foi testada.
 - **Se tocou alinhado, não mexe.** Regra do comandante: o leme só entra acima de 3 m de desvio ou 1,5° de proa. O freio funciona sempre.
+
+### Perna 4: a decolagem que tombou
+
+Primeiro voo do `taxiar` e do `decolar`. O táxi parou a 0,7 m do eixo e a corrida ficou em até 1,3 m. Ao sair do chão, o avião tombou 72° à esquerda e raspou a asa. O comandante pausou, e o Claude recuperou com o avião ainda voando.
+
+A pista veio do comandante: tinha algo armado para um lado, puxando desde o chão. Ele suspeitou do rumo do AP; o Claude, do yaw damper. Nenhum dos dois, e um teste a 8.000 ft mostrou:
+
+| Teste, com os comandos no zero e o AP desligado | Resultado |
+|---|---|
+| Yaw damper ligado | tombou de 3° para 43° à esquerda e continuou tombando |
+| Yaw damper desligado | tombou de 25° para 38° em poucos segundos |
+| Compensador de aileron zerado (estava em −17%) | ficou parado em 12° por uns 3 segundos |
+
+O Claude já tinha conferido os compensadores antes e dito que estavam no zero. Leu o endereço errado: o certo é `0x2EB0`. Com o AP ligado ninguém percebia, porque ele compensava.
+
+**Ficou:** a `decolar` zera tudo que puxa para um lado antes de correr e põe o rumo do AP na pista, regra do comandante. O `estado` dá alarme se um compensador lateral estiver torto.
+
+**Em aberto:** quem girou o compensador.
