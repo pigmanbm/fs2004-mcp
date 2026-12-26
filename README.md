@@ -1,5 +1,7 @@
 # fs2004-mcp
 
+> **É um grande "e se?".** E se a gente pegar um simulador de voo de quase 30 anos atrás e ligar uma IA nele?
+
 Ponte MCP entre o Claude e o **Flight Simulator 2004**. O Claude lê os instrumentos, mexe no piloto automático e nos comandos, e pousa o avião.
 
 > **Só para simulador.** Nada aqui serve para aviação real.
