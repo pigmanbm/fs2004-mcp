@@ -139,17 +139,22 @@ class Sim:
 
 
 M.build_server()
+M.PISTAS = M.Pistas()                # memoria so desta rodada, nada em disco
 PISTA = (-7.265803, -35.901291, 125.0, 1646.0, 5246)   # Campina Grande 15
 VAR = -22.2
 
 
-def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=130, cai=(), **k):
-    lat0, lon0, rumo, elev, comp = PISTA
+def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=130, cai=(), chao_real=None,
+          comp=None, toque=None, lembra=False, **k):
+    lat0, lon0, rumo, elev, comp0 = PISTA
+    comp = comp or comp0
+    if not lembra:
+        M.PISTAS.l = []
     n, r = dist_nm * 1852, math.radians(rumo)
     x = -n * math.sin(r) + lateral_m * math.cos(r)
     y = -n * math.cos(r) - lateral_m * math.sin(r)
     s = Sim(lat0 + y / 1852 / 60, lon0 + x / 1852 / 60 / math.cos(math.radians(lat0)),
-            rumo + proa, alt, ias, VAR, elev, **k)
+            rumo + proa, alt, ias, VAR, elev if chao_real is None else chao_real, **k)
     s.derruba_ap = list(cai)
     s.step(0.02)
     M.fs = s
@@ -179,6 +184,8 @@ def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=13
         ok = q["sobra_de_pista_m"] > 0 and q["toque_apos_cabeceira_m"] > 0 and abs(q["maior_desvio_m"]) < 20
     if espera == "ARREMETIDA" and ok:
         ok = q["subiu_ft"] > 300
+    if toque:
+        ok = ok and toque[0] <= q["toque_apos_cabeceira_m"] <= toque[1]
     campos = ("fase", "motivo", "quedas_do_ap", "toque_apos_cabeceira_m", "maior_desvio_m",
               "sobra_de_pista_m", "subiu_ft")
     print("OK   " if ok else "FALHA", nome, {c: q[c] for c in campos if c in q})
@@ -547,6 +554,14 @@ if __name__ == "__main__":
         corre("AP cai uma vez a 2000 ft: religa e pousa", "PAROU", cai=(3646,)),
         corre("AP cai uma vez a 300 ft: arremete", "ARREMETIDA", cai=(1946,)),
         corre("AP desligado duas vezes: devolve ao piloto", "CANCELADO", cai=(3646, 3400)),
+        corre("pista 141 ft mais baixa que no arquivo (Cuiaba): toca longe e anota", "PAROU",
+              chao_real=1505, comp=9000),
+        corre("a mesma pista de novo: usa o que anotou e toca na mira", "PAROU", chao_real=1505, comp=9000,
+              lembra=True, toque=(150, 500)),
+        corre("mais baixa e curta: arremete em vez de varar", "ARREMETIDA", chao_real=1505, comp=4500),
+        corre("e na segunda tentativa pousa", "PAROU", chao_real=1505, comp=4500, lembra=True, toque=(150, 500)),
+        corre("pista 60 ft mais alta que no arquivo: nao toca antes dela", "PAROU", chao_real=1706,
+              comp=9000, toque=(50, 600)),
         corre_solo("taxi: do fim da pista ate a cabeceira", "ALINHADO", "taxiar", along=932, cross=0.5, proa=-4.5),
         corre_solo("taxi: ja virado pro lado da cabeceira", "ALINHADO", "taxiar", along=700, cross=-4, proa=175),
         corre_solo("taxi: na cabeceira, torto", "ALINHADO", "taxiar", along=30, cross=5, proa=-12),

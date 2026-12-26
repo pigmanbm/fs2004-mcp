@@ -15,3 +15,6 @@ avioes_prontos/
 
 # Cronometro da perna em andamento
 perna.json
+
+# Elevacoes medidas em voo
+pistas.json

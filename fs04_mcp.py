@@ -412,6 +412,36 @@ class Perna:
                 time.sleep(10)
 
 
+class Pistas:
+    """Elevacao que o simulador mostra de verdade, medida com o aviao em cima da pista.
+    O r5.csv pode errar: Cuiaba esta a 614 ft no arquivo e a 473 no cenario (26/12/2026), e o
+    toque saiu 740 m alem da mira. Aeroporto no FS2004 e plano: vale pra todas as cabeceiras."""
+
+    def __init__(self, arquivo=None):
+        self.arquivo, self.l = arquivo, []
+        try:
+            with open(arquivo, encoding="utf-8") as f:
+                self.l = json.load(f)
+        except (OSError, TypeError, ValueError):
+            pass
+
+    def busca(self, lat, lon):
+        perto = [(_dist_rumo(lat, lon, p["lat"], p["lon"])[0], p["ft"]) for p in self.l]
+        perto = [x for x in perto if x[0] < 1.6]
+        return min(perto)[1] if perto else None
+
+    def aprende(self, lat, lon, ft):
+        self.l = [p for p in self.l if _dist_rumo(lat, lon, p["lat"], p["lon"])[0] >= 1.6]
+        self.l.append({"lat": round(lat, 4), "lon": round(lon, 4), "ft": round(ft)})
+        if self.arquivo:
+            try:
+                with open(self.arquivo, "w", encoding="utf-8") as f:
+                    json.dump(self.l, f)
+            except OSError:
+                pass
+
+
+PISTAS = Pistas(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pistas.json"))
 PERNA = Perna(os.path.join(os.path.dirname(os.path.abspath(__file__)), "perna.json"))
 
 
@@ -947,6 +977,12 @@ def build_server():
         fora = 0
         pior = 0.0
         quedas = 0
+        chao = []                                     # ultimas leituras do terreno embaixo
+        dito = elev
+        sabido = PISTAS.busca(lat0, lon0)
+        if sabido is not None and abs(sabido - elev) > 10:
+            elev = sabido
+            sit["elevacao_usada_ft"] = "%d, medida antes (o arquivo diz %d)" % (elev, dito)
         while not parar.is_set():
             st = read_state()
             if st["pausado"]:
@@ -996,6 +1032,21 @@ def build_server():
             corr = math.degrees(math.asin(_clamp(-cross / (v * 16.0), -0.35, 0.35)))
             lim = 20 if dist > 9000 else (8 if dist > 3000 else 4)
             corr = _clamp(corr, -lim, lim)
+            # a pista esta mesmo na altura que o arquivo diz? So vale terreno plano e colado nela
+            chao = (chao + [st["altitude_ft"] - agl])[-10:]
+            if len(chao) == 10 and max(chao) - min(chao) <= 6 and dist < 1000:
+                real = sum(chao) / 10
+                if real > elev + 15:                  # mais alta: sobe a rampa ja, senao toca antes
+                    elev = real
+                    sit["elevacao_usada_ft"] = "%d, medida agora (o arquivo diz %d)" % (elev, dito)
+                elif real < elev - 25 and dist < 300 and "pista_mais_baixa_ft" not in sit:
+                    sit["pista_mais_baixa_ft"] = round(elev - real)
+                    toque = mira + (elev - real) / M2FT / tg
+                    if arremeter and comp * 0.3048 - toque < v * v / 5.2 + 80:
+                        PISTAS.aprende(lat0, lon0, real)
+                        _arremeter(st, elev, rumo - var, "a pista esta a %d ft e nao a %d: tocaria a %d m. "
+                                   "Ja anotei; e so pousar de novo" % (real, elev, toque), sit)
+                        return
             rampa_ft = elev + (dist + mira) * M2FT * tg
             erro_ft = st["altitude_ft"] - rampa_ft
             if ap["altitude_ft"] > elev and sit["fase"] == "aguardando rampa" and erro_ft < -30:
@@ -1039,7 +1090,7 @@ def build_server():
                 if fora >= 4:
                     _arremeter(st, elev, rumo - var, "desvio %d m, rampa %+d ft" % (cross, erro_ft), sit)
                     return
-            if st["altitude_ft"] - elev <= 60 or st["no_chao"]:
+            if st["altitude_ft"] - elev <= 60 or st["no_chao"] or (dist < 200 and agl <= 60):
                 break
             time.sleep(0.25)
         if parar.is_set():
@@ -1048,6 +1099,12 @@ def build_server():
         sit["fase"] = "toque e rolagem"
         res = _rolagem(lat0, lon0, rumo, True, 8.0, 120.0, comp, reverso, parar)
         sit.update(res)
+        st = read_state()
+        if st["no_chao"]:
+            real = st["altitude_ft"] - st["altura_agl_ft"]
+            PISTAS.aprende(lat0, lon0, real)
+            if abs(real - dito) > 15:
+                sit["elevacao_real_ft"] = "%d (o arquivo diz %d): anotada pra proxima" % (real, dito)
         sit["fase"] = "PAROU" if not parar.is_set() else "CANCELADO"
 
     @mcp.tool()
@@ -1441,6 +1498,7 @@ def build_server():
         along, cross, herr = _na_pista(st, lat_cabeceira, lon_cabeceira, rumo_verdadeiro)
         if abs(cross) > 8 or abs(herr) > 6:
             return {"erro": "desalinhado: %.1f m do eixo, %.1f graus de proa" % (cross, herr)}
+        PISTAS.aprende(lat_cabeceira, lon_cabeceira, st["altitude_ft"] - st["altura_agl_ft"])
         comp = comprimento_ft * 0.3048
         if comp - along < 900:
             return {"erro": "so ha %d m de pista pela frente" % (comp - along)}
