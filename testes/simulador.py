@@ -363,6 +363,156 @@ def corre_rolagem(nome, cross=0, proa=0, kt=122, resposta=1.0, sem_leme=False):
     return ok
 
 
+class SimRota(Sim):
+    """O aviao de cruzeiro, com vento que a ponte pode ler (ou ler errado), relogio, tanques e FD."""
+
+    def __init__(s, *a, vento_lido=None, taxa=1, **k):
+        super().__init__(*a, **k)
+        s.vento_lido = vento_lido or s.vento
+        s.taxa, s.fd, s.utc, s.local, s.chao = taxa, 0, 43200.0, 8 * 3600.0, 0
+        s.tq = {0: [0, 359], 8: [0, 269], 32: [0, 269]}
+        s.trilha = []
+
+    def step(s, dt):
+        super().step(dt)
+        s.utc += dt
+        s.local += dt
+        for t in s.tq.values():
+            t[0] = max(0, t[0] - dt * 0.02)
+        s.trilha.append((s.lat, s.lon, s.hdg, s.alt))
+
+    def process(s, reads=(), writes=()):
+        for off, b in writes:
+            if off in (0x07BC, 0x07C8, 0x07D0, 0x07DC) and any(b):
+                s.fd = 1
+            if off == 0x2EE0:
+                s.fd = b[0]
+            if off == 0x0238:
+                s.local = b[0] * 3600 + b[1] * 60
+            if off == 0x023B:
+                s.utc = b[0] * 3600 + b[1] * 60
+            if 0x0B74 <= off < 0x0BAC:
+                t = s.tq[off - 0x0B74]
+                t[0] = struct.unpack("<i", b)[0] / 8388608 * t[1]
+        base = super().process(reads, writes)
+        l, u = int(s.local), int(s.utc)
+        rel = bytes([l // 3600 % 24, l // 60 % 60, l % 60, u // 3600 % 24, u // 60 % 60])
+        tq = bytearray(56)
+        for d, (g, c) in s.tq.items():
+            struct.pack_into("<iI", tq, d, int(g / c * 8388608), c)
+        out = []
+        for (off, n), r in zip(reads, base):
+            if 0x0238 <= off < 0x023D: r = rel[off - 0x0238:off - 0x0238 + n]
+            elif off == 0x0B74: r = bytes(tq[:n])
+            elif off == 0x0C1A: r = struct.pack("<H", int(s.taxa * 256))
+            elif off == 0x2EE0: r = struct.pack("<I", s.fd)
+            elif off == 0x0E90: r = struct.pack("<H", int(s.vento_lido[1]))
+            elif off == 0x0E92: r = struct.pack("<H", int(s.vento_lido[0] / 360 * 65536) % 65536)
+            out.append(r)
+        return out
+
+
+def _dorme(s, principal):
+    def dorme(d):
+        if threading.current_thread() is principal:
+            relogio.sleep(0.01)
+        else:                                       # 1 s de verdade = `taxa` segundos no simulador
+            for _ in range(max(1, int((d + 0.03) * s.taxa / 0.1))):
+                s.step(0.1)
+    return dorme
+
+
+ROTA = "VALE1 -35.5 -71.5; VALE2 -34.1 -70.78; FINAL -33.7035 -70.6228"   # Santiago, 26/12/2026
+
+
+def corre_rota(nome, espera, longe_max, mexe=None, acima=None, **k):
+    s = SimRota(-36.6, -71.3, 340, 30000 if not acima else 5000, 280, 7.0, 0, **k)
+    if acima:
+        s.ap.update(av=30000, vv=2000)
+    M.fs = s
+    principal = threading.current_thread()
+    M.time = types.SimpleNamespace(time=lambda: s.t / s.taxa, sleep=_dorme(s, principal))
+    q = T["voar_rota"](ROTA, curvar_acima_ft=acima)
+    t = relogio.time()
+    while relogio.time() - t < 60 and "erro" not in q:
+        relogio.sleep(0.02)
+        q = T["rota_situacao"]()
+        if mexe and len(s.trilha) > 2000:
+            s.ap["hv"], mexe = 90, None
+        if q["fase"] in ("FIM DA ROTA", "PILOTO ASSUMIU", "ERRO", "CANCELADA"):
+            break
+    longe = [min(M._dist_rumo(a, b, float(c[1]), float(c[2]))[0] for a, b, _, _ in s.trilha)
+             for c in (x.split() for x in ROTA.split(";"))]
+    ok = q["fase"] == espera
+    if espera == "FIM DA ROTA":
+        ok = ok and max(longe) <= longe_max
+    if acima:
+        cedo = [h for _, _, h, z in s.trilha if z < acima - 20]
+        ok = ok and max(abs((h - 340 + 540) % 360 - 180) for h in cedo) < 0.5
+    print("OK   " if ok else "FALHA", nome, {"fase": q["fase"], "passou_a_nm": [round(x, 2) for x in longe],
+                                            **({"motivo": q["motivo"]} if "motivo" in q else {})})
+    return ok
+
+
+def corre_perna():
+    """2h em 16x, com o relogio pulando 5h no meio e o tanque baixando."""
+    s = SimRota(-36, -71, 0, 30000, 280, 7, 0, taxa=16)
+    for t in s.tq.values():
+        t[0] = t[1]
+    s.on, s.ias = 1, 0
+    M.fs = s
+    M.time = types.SimpleNamespace(time=lambda: s.t / 16, sleep=lambda d: None)
+    P = M.Perna()
+    ok = []
+
+    def anda(minutos):
+        for _ in range(int(minutos * 60 / 32)):
+            for _ in range(32):
+                s.utc += 1
+                s.t += 1
+            P.tick()
+    anda(5)
+    ok.append("seg" not in P.d)                          # taxi nao conta
+    s.on, s.ias, s.gs = 0, 280, 400.0
+    anda(60)
+    s.utc += 5 * 3600                                    # alguem acertou o relogio
+    anda(40)
+    r = P.resumo()
+    ok.append(abs(P.d["seg"] / 60 - 100) < 2 and "faltam" in r.get("aviso", ""))
+    anda(25)
+    ok.append("PASSOU" in P.resumo().get("aviso", ""))
+    s.on, s.gs = 1, 5.0
+    anda(5)
+    fim = P.resumo()
+    ok.append(fim["situacao"] == "perna encerrada" and abs(fim["horas"] - 2.1) <= 0.1)
+    print("OK   " if all(ok) else "FALHA", "cronometro da perna, relogio pulou 5h no meio", ok, fim)
+    return all(ok)
+
+
+def corre_tanques():
+    s = SimRota(-36, -71, 0, 100, 0, 7, 100)
+    s.on, s.ias = 1, 0
+    s.tq = {0: [0, 359], 8: [61, 269], 32: [61, 269]}
+    M.fs = s
+    M.time = types.SimpleNamespace(time=lambda: s.t, sleep=lambda d: None)
+    c = T["combustivel"]
+    a, b = c(perna_nm=648), c(perna_nm=648, abastecer_ate_gal=400)
+    cheio, demais = c(abastecer_ate_gal=897), c(abastecer_ate_gal=1000)
+    s.on = 0
+    voando = c(abastecer_ate_gal=400)
+    s.on = 1
+    rel = T["acertar_relogio"]("08:00")
+    ok = [a["total_gal"] == 122, a["da_pra_perna"] is False, b["total_gal"] == 400, b["da_pra_perna"] is True,
+          b["tanques_gal"]["esq"] == b["tanques_gal"]["dir"] == 200, cheio["total_gal"] == 897,
+          "erro" in demais, "erro" in voando, rel == {"local": "08:00", "utc": "12:00"}]
+    s.fd = 0
+    s.on = 0
+    T["piloto_automatico"](proa_hold=True, proa=90)
+    ok.append(s.fd == 0)
+    print("OK   " if all(ok) else "FALHA", "tanques, relogio e FD apagado", b, rel)
+    return all(ok)
+
+
 def M_viva():
     return any(t is not threading.current_thread() and t.name.startswith("Thread") and t.is_alive()
                for t in threading.enumerate())
@@ -404,6 +554,14 @@ if __name__ == "__main__":
                    mais={"altitude_ft": 20000}),
         corre_solo("decolagem desalinhada: recusa", "erro", "decolar", along=100, proa=15,
                    mais={"altitude_ft": 20000}),
+        corre_rota("rota: vento de oeste de 25 kt", "FIM DA ROTA", 1.7, vento=(270, 25)),
+        corre_rota("rota: idem em 16x", "FIM DA ROTA", 4, vento=(270, 25), taxa=16),
+        corre_rota("rota: 60 kt de vento que o instrumento nao mostra", "FIM DA ROTA", 1.7, vento=(270, 60),
+                   vento_lido=(0, 0)),
+        corre_rota("rota: so curva acima de 10.000 ft", "FIM DA ROTA", 40, vento=(270, 25), acima=10000),
+        corre_rota("rota: piloto gira a proa e assume", "PILOTO ASSUMIU", 0, mexe=True),
+        corre_perna(),
+        corre_tanques(),
     ]
     print("%d de %d" % (sum(casos), len(casos)))
     sys.exit(0 if all(casos) else 1)

@@ -226,6 +226,8 @@ def read_state():
             "spoiler_aberto_no_ar": v["spoiler"] > 5000 and not v["onground"],
             # com o AP ligado ninguem percebe; ao desligar, o aviao tomba sozinho
             "compensador_lateral_torto": abs(v["trim_ail"]) > 0.02 or abs(v["trim_leme"]) > 0.02,
+            # idem: resto da rotacao segurado pelo compensador; ao desligar o AP, o nariz pula
+            "profundor_preso_com_ap": bool(v["ap_master"]) and abs(v["elev"]) > 1600,
         },
         "comandos": {
             "manete": round(v["throttle"] / 16384, 2),
@@ -268,6 +270,152 @@ def read_state():
 
 
 # --------------------------------------------------------------------------
+# Combustivel, navegacao e cronometro da perna
+# --------------------------------------------------------------------------
+# (nome, deslocamento dentro do bloco 0x0B74): nivel (100% = 8388608) e capacidade em galoes
+TANQUES = (("central", 0), ("esq", 8), ("esq_aux", 16), ("esq_ponta", 24),
+           ("dir", 32), ("dir_aux", 40), ("dir_ponta", 48))
+CHEIO = 8388608
+GAL_POR_NM = 0.45      # Learjet 45 no FL300: 0,45 / 0,40 / 0,42 nas pernas de 26/12/2026
+LIMITE_PERNA_MIN = 120
+
+
+def _tanques():
+    b = fs.process(reads=[(0x0B74, 56)])[0]
+    t = {}
+    for nome, d in TANQUES:
+        nivel, cap = struct.unpack_from("<iI", b, d)
+        if 0 < cap < 100000:
+            t[nome] = {"off": 0x0B74 + d, "cap": cap, "gal": max(0, nivel) / CHEIO * cap}
+    return t
+
+
+def _distribui(t, total):
+    """Reparte `total` galoes: asas primeiro, por igual dos dois lados; o que sobrar, no central."""
+    novo = {n: 0.0 for n in t}
+    resta = total
+    for grupo in (("esq", "dir"), ("esq_aux", "dir_aux"), ("esq_ponta", "dir_ponta"), ("central",)):
+        g = [n for n in grupo if n in t]
+        if not g:
+            continue
+        cada = min(resta / len(g), min(t[n]["cap"] for n in g))
+        for n in g:
+            novo[n] = cada
+        resta -= cada * len(g)
+    return novo
+
+
+def _dist_rumo(la1, lo1, la2, lo2):
+    """(nm, rumo verdadeiro) pelo circulo maximo."""
+    p, q, dl = math.radians(la1), math.radians(la2), math.radians(lo2 - lo1)
+    h = math.sin((q - p) / 2) ** 2 + math.cos(p) * math.cos(q) * math.sin(dl / 2) ** 2
+    rumo = math.atan2(math.sin(dl) * math.cos(q),
+                      math.cos(p) * math.sin(q) - math.sin(p) * math.cos(q) * math.cos(dl))
+    return 3440.065 * 2 * math.asin(min(1, math.sqrt(h))), math.degrees(rumo) % 360
+
+
+def _dif(a, b):
+    return (a - b + 540) % 360 - 180
+
+
+class Perna:
+    """Conta o tempo de voo pelo relogio do simulador (vale em 1x ou 16x) e o combustivel gasto.
+    Comeca sozinha quando o aviao sai do chao, seja quem for que decolou, e fecha no pouso.
+    Soma os avancos do relogio UTC em vez de subtrair horas: acertar o relogio no meio do voo
+    nao estraga a conta (em 26/12/2026 ele pulou de 8h pra 12h55 no meio da subida)."""
+
+    def __init__(self, arquivo=None):
+        self.arquivo = arquivo
+        self.d = {"voando": False}
+        self.ant = None          # (relogio real, segundos UTC do simulador)
+        self.gal_chao = None
+        self.primeiro = True
+
+    def _salva(self):
+        if self.arquivo:
+            try:
+                with open(self.arquivo, "w", encoding="utf-8") as f:
+                    json.dump(self.d, f)
+            except OSError:
+                pass
+
+    def tick(self):
+        agora = time.time()
+        rel, taxa, pausa, chao, gs = fs.process(
+            reads=[(0x023A, 3), (0x0C1A, 2), (0x0264, 2), (0x0366, 2), (0x02B4, 4)])
+        seg, hora, minuto = rel[0], rel[1], rel[2]
+        z = hora * 3600 + minuto * 60 + seg
+        taxa = struct.unpack("<H", taxa)[0] / 256
+        chao = struct.unpack("<H", chao)[0] != 0
+        gs = struct.unpack("<i", gs)[0] / 65536 * MS2KT
+        gal = sum(t["gal"] for t in _tanques().values())
+        d = self.d
+        if self.primeiro:
+            self.primeiro = False
+            if not chao:                       # a ponte reiniciou no meio do voo: retoma
+                try:
+                    with open(self.arquivo, encoding="utf-8") as f:
+                        velho = json.load(f)
+                    if velho.get("voando") and agora - velho.get("visto", 0) < 900:
+                        self.d = d = velho
+                except (OSError, TypeError, ValueError):
+                    pass
+                if not d["voando"]:
+                    self.d = d = {"voando": True, "seg": 0.0, "gal_saida": gal, "parcial": True}
+        if self.ant and d["voando"]:
+            real = max(0.0, agora - self.ant[0])
+            passo = (z - self.ant[1]) % 86400
+            if passo <= taxa * real * 2 + 10:
+                d["seg"] += passo
+            elif not struct.unpack("<H", pausa)[0]:
+                d["seg"] += taxa * real        # alguem mexeu no relogio: estima esse pedaco
+        self.ant = (agora, z)
+        if chao and gs < 30:
+            if d["voando"]:
+                d.update(voando=False, gal_chegada=gal)
+                self._salva()
+            self.gal_chao = gal
+        elif not chao and gs > 60 and not d["voando"]:
+            self.d = d = {"voando": True, "seg": 0.0, "gal_saida": self.gal_chao or gal}
+        if d["voando"]:
+            d.update(gal_agora=gal, visto=agora)
+            self._salva()
+
+    def resumo(self):
+        d = self.d
+        if "seg" not in d:
+            return {"situacao": "no chao, nenhuma perna contada ainda"}
+        m = d["seg"] / 60
+        gal = d["gal_agora"] if d["voando"] else d.get("gal_chegada", d.get("gal_agora", 0))
+        gasto = d["gal_saida"] - gal
+        r = {"situacao": "voando" if d["voando"] else "perna encerrada",
+             "tempo": "%dh%02d" % divmod(int(m), 60), "horas": round(m / 60, 1),
+             "gal_saida": round(d["gal_saida"]), "gal_agora": round(gal), "gal_gastos": round(gasto)}
+        if d.get("parcial"):
+            r["aviso_conta"] = "a ponte ligou com o aviao ja no ar: so conta dali pra frente"
+        if d["voando"]:
+            falta = LIMITE_PERNA_MIN - m
+            r["faltam_min_pras_2h"] = round(falta)
+            if falta <= 0:
+                r["aviso"] = "PASSOU DAS 2H: pousar no proximo aeroporto"
+            elif falta <= 25:
+                r["aviso"] = "faltam %d min pras 2h" % falta
+        return r
+
+    def vigia(self):
+        while True:
+            try:
+                self.tick()
+                time.sleep(2)
+            except Exception:                  # simulador fechado ou em menu
+                self.ant = None
+                time.sleep(10)
+
+
+PERNA = Perna(os.path.join(os.path.dirname(os.path.abspath(__file__)), "perna.json"))
+
+
+# --------------------------------------------------------------------------
 # MCP
 # --------------------------------------------------------------------------
 def build_server():
@@ -281,8 +429,9 @@ def build_server():
     @mcp.tool()
     def estado() -> dict:
         """Le o estado completo do aviao no FS2004: posicao, altitude, proa, atitude,
-        velocidades, comandos, piloto automatico, radios e meteo."""
-        return read_state()
+        velocidades, comandos, piloto automatico, radios e meteo. Em `perna`: tempo de voo
+        pelo relogio do simulador, quanto falta pras 2h e o combustivel gasto."""
+        return {**read_state(), "perna": PERNA.resumo()}
 
     @mcp.tool()
     def piloto_automatico(
@@ -317,8 +466,11 @@ def build_server():
             if val is not None:
                 w.append(_w(off, "<I", 1 if val else 0))
         if w:
+            fd = fs.process(reads=[(0x2EE0, 4)])[0]
             fs.process(writes=w)
             time.sleep(0.4)  # FS aplica a escrita no ciclo seguinte
+            if not any(fd):  # o FS acende o FD junto com qualquer modo: se estava apagado, apaga
+                fs.process(writes=[_w(0x2EE0, "<I", 0)])
         return read_state()
 
     @mcp.tool()
@@ -409,6 +561,184 @@ def build_server():
         """Pausa ou despausa o simulador."""
         fs.process(writes=[_w(0x0262, "<H", 1 if pausar else 0)])
         return {"pausado": pausar}
+
+    @mcp.tool()
+    def combustivel(perna_nm: float | None = None, abastecer_ate_gal: float | None = None,
+                    gal_por_nm: float = GAL_POR_NM) -> dict:
+        """Combustivel em galoes. perna_nm: diz o minimo pra sair (gasto previsto + 10%) e se da.
+        abastecer_ate_gal: deixa o TOTAL nesse valor, asas primeiro; so no chao e parado."""
+        t = _tanques()
+        cap = sum(x["cap"] for x in t.values())
+        if abastecer_ate_gal is not None:
+            st = read_state()
+            if not st["no_chao"] or st["gs_kt"] > 1:
+                return {"erro": "so abastece no chao e parado"}
+            if not 0 <= abastecer_ate_gal <= cap:
+                return {"erro": "cabem no maximo %d galoes" % cap}
+            novo = _distribui(t, abastecer_ate_gal)
+            fs.process(writes=[_w(t[n]["off"], "<i", int(g / t[n]["cap"] * CHEIO)) for n, g in novo.items()])
+            time.sleep(0.4)
+            t = _tanques()
+        total = sum(x["gal"] for x in t.values())
+        r = {"total_gal": round(total), "cheio_gal": cap, "tanques_gal": {n: round(x["gal"]) for n, x in t.items()}}
+        if perna_nm is not None:
+            minimo = perna_nm * gal_por_nm * 1.1
+            r.update(minimo_da_perna_gal=round(minimo), da_pra_perna=total >= minimo,
+                     sobra_na_chegada_gal=round(total - perna_nm * gal_por_nm))
+        return r
+
+    @mcp.tool()
+    def acertar_relogio(hora_local: str) -> dict:
+        """Acerta a hora local do simulador ('08:00'), levando a UTC junto. Mexer so na local
+        nao segura: ao mudar de fuso o FS refaz a conta pela UTC."""
+        h, m = (int(x) for x in hora_local.split(":"))
+        if not (0 <= h < 24 and 0 <= m < 60):
+            return {"erro": "hora de 00:00 a 23:59"}
+        b = fs.process(reads=[(0x0238, 5)])[0]
+        utc = (b[3] * 60 + b[4] + (h * 60 + m) - (b[0] * 60 + b[1])) % 1440
+        fs.process(writes=[(0x0238, bytes([h, m])), (0x023B, bytes([utc // 60, utc % 60]))])
+        time.sleep(0.4)
+        b = fs.process(reads=[(0x0238, 5)])[0]
+        return {"local": "%02d:%02d" % (b[0], b[1]), "utc": "%02d:%02d" % (b[3], b[4])}
+
+    # ------------------------------------------------------------------
+    # Rota: ponto a ponto, corrigindo o vento sozinha
+    # ------------------------------------------------------------------
+    rota = {"thread": None, "parar": threading.Event(), "sit": {"fase": "nenhuma rota ativa"}}
+
+    def _parar_rota():
+        rota["parar"].set()
+        t = rota["thread"]
+        if t is not None and t.is_alive():
+            t.join(3)
+
+    def _loop_rota(pontos, acima_ft, parar, sit):
+        i, deriva, ant, pedida = 0, None, None, None
+        while not parar.is_set():
+            st = read_state()
+            if st["pausado"]:
+                ant = None
+                time.sleep(0.5)
+                continue
+            ap = st["piloto_automatico"]
+            if st["no_chao"] or not ap["master"] or not ap["hdg_hold"]:
+                sit.update(fase="PILOTO ASSUMIU", motivo="AP ou modo de proa desligado")
+                return
+            if pedida is not None and abs(_dif(ap["proa"], pedida)) > 1.6:
+                sit.update(fase="PILOTO ASSUMIU", motivo="alguem girou a proa pra %d" % ap["proa"])
+                return
+            if acima_ft is not None and st["altitude_ft"] < acima_ft:
+                sit.update(fase="reto ate %d ft" % acima_ft, altitude_ft=st["altitude_ft"])
+                time.sleep(0.25)
+                continue
+            acima_ft = None
+            la, lo = st["posicao"]["lat"], st["posicao"]["lon"]
+            proa, tas, gs = st["proa_verdadeira"], max(st["tas_kt"], 60), st["gs_kt"]
+            # deriva medida: rumo andado menos a proa, so com as asas niveladas
+            if ant is not None:
+                andou, rumo_real = _dist_rumo(ant[0], ant[1], la, lo)
+                if abs(st["inclinacao_graus"]) < 3 and abs(_dif(proa, ant[2])) < 1 and andou > 0.03:
+                    nova = _clamp(_dif(rumo_real, proa), -25, 25)
+                    deriva = nova if deriva is None else deriva + 0.4 * (nova - deriva)
+                if andou > 0.03:
+                    ant = (la, lo, proa)
+            else:
+                ant = (la, lo, proa)
+            nome, pla, plo = pontos[i]
+            dist, rumo = _dist_rumo(la, lo, pla, plo)
+            taxa = struct.unpack("<H", fs.process(reads=[(0x0C1A, 2)])[0])[0] / 256 or 1
+            passo_nm = gs / 3600 * taxa * 0.6
+            if i + 1 < len(pontos):            # antecipa a curva pro ponto seguinte
+                _, prox = _dist_rumo(pla, plo, pontos[i + 1][1], pontos[i + 1][2])
+                raio = (tas * 0.5144) ** 2 / (9.81 * math.tan(math.radians(23))) / 1852
+                virada = min(120, abs(_dif(prox, rumo)))
+                antes = raio * math.tan(math.radians(virada / 2)) + passo_nm
+            else:
+                antes = 1.0 + passo_nm
+            if dist <= antes or (dist < 8 and abs(_dif(rumo, proa)) > 100):
+                sit["passou_por"] = nome
+                i += 1
+                if i == len(pontos):
+                    sit.update(fase="FIM DA ROTA", dist_nm=round(dist, 1))
+                    return
+                continue
+            vento = math.radians(_dif(st["meteo"]["vento_dir"], rumo))
+            wca = math.degrees(math.asin(_clamp(st["meteo"]["vento_kt"] * math.sin(vento) / tas, -0.5, 0.5)))
+            corr = wca if deriva is None else -deriva
+            var = _dif(proa, st["proa_mag"])
+            alvo = round(rumo + corr - var) % 360
+            if pedida is None or abs(_dif(alvo, pedida)) >= 1:
+                fs.process(writes=[_w(0x07CC, "<H", int(round(alvo / 360 * 65536)) % 65536)])
+                pedida = alvo
+            falta = dist + sum(_dist_rumo(*pontos[k][1:], *pontos[k + 1][1:])[0] for k in range(i, len(pontos) - 1))
+            sit.update(fase="indo pra " + nome, dist_nm=round(dist, 1), faltam_total_nm=round(falta, 1),
+                       proa_pedida=alvo, corrigindo_vento_graus=round(corr, 1),
+                       altitude_ft=st["altitude_ft"], gs_kt=gs)
+            time.sleep(0.6)
+        sit["fase"] = "CANCELADA"
+
+    @mcp.tool()
+    def voar_rota(pontos: str, curvar_acima_ft: float | None = None) -> dict:
+        """Segue pontos em sequencia mexendo so na PROA do piloto automatico: corrige o vento
+        medindo a deriva e antecipa as curvas. pontos: 'VALE1 -35.5 -71.5; VALE2 -34.1 -70.78'.
+        curvar_acima_ft: segue reto ate o altimetro passar dessa altitude e so entao vira.
+        Altitude e velocidade continuam com quem chama. Vale em qualquer velocidade de simulacao.
+        Girar a proa ou desligar o AP devolve o comando ao piloto. Acompanhe com rota_situacao."""
+        lista = []
+        for p in pontos.replace("\n", ";").split(";"):
+            c = p.replace(",", " ").split()
+            if not c:
+                continue
+            if len(c) != 3:
+                return {"erro": "ponto mal escrito: %r (nome lat lon)" % p.strip()}
+            la, lo = float(c[1]), float(c[2])
+            if abs(la) > 90 or abs(lo) > 180:
+                return {"erro": "coordenada impossivel em %s" % c[0]}
+            lista.append((c[0], la, lo))
+        if not lista:
+            return {"erro": "nenhum ponto"}
+        st = read_state()
+        if st["no_chao"] or not st["piloto_automatico"]["master"]:
+            return {"erro": "so no ar e com o piloto automatico ligado"}
+        if any(d["thread"] is not None and d["thread"].is_alive() for d in (pouso, solo)):
+            return {"erro": "pouso, taxi ou decolagem em andamento"}
+        _parar_rota()
+        if not st["piloto_automatico"]["hdg_hold"]:
+            fs.process(writes=[_w(0x07CC, "<H", int(round(st["proa_mag"] / 360 * 65536)) % 65536),
+                               _w(0x07C8, "<I", 1), _w(0x2EE0, "<I", 0)])
+            time.sleep(0.4)
+        rota["parar"] = threading.Event()
+        rota["sit"] = sit = {"fase": "iniciando"}
+
+        def alvo():
+            try:
+                _loop_rota(lista, curvar_acima_ft, rota["parar"], sit)
+            except Exception as e:
+                sit.update(fase="ERRO", motivo=str(e))
+        rota["thread"] = threading.Thread(target=alvo, daemon=True)
+        rota["thread"].start()
+        time.sleep(0.6)
+        return dict(sit)
+
+    @mcp.tool()
+    def rota_situacao(esperar_s: float = 0, avisar_a_nm: float | None = None) -> dict:
+        """Como esta a rota. esperar_s (ate 25): volta na hora se mudar de ponto ou se o piloto
+        assumir. avisar_a_nm: volta tambem quando faltarem essas milhas pro fim da rota (descida)."""
+        fim = time.time() + _clamp(esperar_s, 0, 25)
+        antes = rota["sit"].get("fase")
+        while time.time() < fim and rota["thread"] is not None and rota["thread"].is_alive():
+            if rota["sit"].get("fase") != antes:
+                break
+            if avisar_a_nm is not None and rota["sit"].get("faltam_total_nm", 1e9) <= avisar_a_nm:
+                break
+            time.sleep(0.2)
+        return {**rota["sit"], "perna": PERNA.resumo()}
+
+    @mcp.tool()
+    def rota_cancelar() -> dict:
+        """Para de seguir a rota. O AP continua ligado na ultima proa."""
+        _parar_rota()
+        return dict(rota["sit"])
 
     @mcp.tool()
     def velocidade_simulacao(multiplicador: float) -> dict:
@@ -726,6 +1056,7 @@ def build_server():
         dif = (st["proa_verdadeira"] - rumo_verdadeiro + 540) % 360 - 180
         if abs(dif) > 60:
             return {"erro": "proa a %d graus do rumo da pista; alinhe antes" % dif}
+        _parar_rota()
         fs.process(writes=[_w(0x0C1A, "<H", 256)])
         pouso["parar"] = threading.Event()
         pouso["sit"] = sit = {"fase": "aguardando rampa"}
@@ -1019,7 +1350,8 @@ def build_server():
                         _w(0x07E2, "<H", int(vel)), _w(0x07DC, "<I", 1),
                         _w(0x0BB2, "<h", 0), _w(0x0BB6, "<h", 0), _leme(0)])
                     time.sleep(0.3)
-                    fs.process(writes=[_w(0x07F2, "<h", int(vs))])
+                    # o FS acende o FD junto com o AP: apaga (o comandante nao quer ele aceso)
+                    fs.process(writes=[_w(0x07F2, "<h", int(vs)), _w(0x2EE0, "<I", 0)])
                     break
             fs.process(writes=w)
             time.sleep(0.08)
@@ -1045,6 +1377,7 @@ def build_server():
         for d in (solo, pouso):
             if d["thread"] is not None and d["thread"].is_alive():
                 return {"erro": "ja existe uma manobra em andamento", **d["sit"]}
+        _parar_rota()
         fs.process(writes=[_w(0x0C1A, "<H", 256)])
         solo["parar"] = threading.Event()
         solo["sit"] = sit = {"fase": "iniciando"}
@@ -1062,7 +1395,7 @@ def build_server():
 
     @mcp.tool()
     def taxiar(lat_cabeceira: float, lon_cabeceira: float, rumo_verdadeiro: float, comprimento_ft: float,
-               velocidade_kt: float = 20, folga_volta_m: float = 7) -> dict:
+               velocidade_kt: float = 20, folga_volta_m: float = 11) -> dict:
         """Leva o aviao, que ja esta EM CIMA da pista, ate a cabeceira dada e alinha pra decolar:
         abre pra esquerda, da meia-volta pela direita (leme todo e freio direito), volta pela pista,
         vira de novo, alinha, para e puxa o freio. Nao conhece taxiways nem ve outros avioes.
@@ -1145,4 +1478,5 @@ if __name__ == "__main__":
         except Exception as e:
             print("ERRO:", e)
         sys.exit(0)
+    threading.Thread(target=PERNA.vigia, daemon=True).start()
     build_server().run()

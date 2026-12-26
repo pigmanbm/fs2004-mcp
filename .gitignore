@@ -12,3 +12,6 @@ avioes_prontos/
 # Diversos
 *.log
 .env
+
+# Cronometro da perna em andamento
+perna.json
