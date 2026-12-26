@@ -371,7 +371,7 @@ class SimRota(Sim):
         s.vento_lido = vento_lido or s.vento
         s.taxa, s.fd, s.utc, s.local, s.chao = taxa, 0, 43200.0, 8 * 3600.0, 0
         s.tq = {0: [0, 359], 8: [0, 269], 32: [0, 269]}
-        s.trilha = []
+        s.trilha, s.pedidas = [], []
 
     def step(s, dt):
         super().step(dt)
@@ -385,6 +385,8 @@ class SimRota(Sim):
         for off, b in writes:
             if off in (0x07BC, 0x07C8, 0x07D0, 0x07DC) and any(b):
                 s.fd = 1
+            if off == 0x07CC:
+                s.pedidas.append(struct.unpack("<H", b)[0] * 360 / 65536)
             if off == 0x2EE0:
                 s.fd = b[0]
             if off == 0x0238:
@@ -425,14 +427,14 @@ def _dorme(s, principal):
 ROTA = "VALE1 -35.5 -71.5; VALE2 -34.1 -70.78; FINAL -33.7035 -70.6228"   # Santiago, 26/12/2026
 
 
-def corre_rota(nome, espera, longe_max, mexe=None, acima=None, **k):
+def corre_rota(nome, espera, longe_max, mexe=None, acima=None, volta_max=None, rota=ROTA, **k):
     s = SimRota(-36.6, -71.3, 340, 30000 if not acima else 5000, 280, 7.0, 0, **k)
     if acima:
         s.ap.update(av=30000, vv=2000)
     M.fs = s
     principal = threading.current_thread()
     M.time = types.SimpleNamespace(time=lambda: s.t / s.taxa, sleep=_dorme(s, principal))
-    q = T["voar_rota"](ROTA, curvar_acima_ft=acima)
+    q = T["voar_rota"](rota, curvar_acima_ft=acima)
     t = relogio.time()
     while relogio.time() - t < 60 and "erro" not in q:
         relogio.sleep(0.02)
@@ -442,10 +444,13 @@ def corre_rota(nome, espera, longe_max, mexe=None, acima=None, **k):
         if q["fase"] in ("FIM DA ROTA", "PILOTO ASSUMIU", "ERRO", "CANCELADA"):
             break
     longe = [min(M._dist_rumo(a, b, float(c[1]), float(c[2]))[0] for a, b, _, _ in s.trilha)
-             for c in (x.split() for x in ROTA.split(";"))]
+             for c in (x.split() for x in rota.split(";"))]
     ok = q["fase"] == espera
     if espera == "FIM DA ROTA":
         ok = ok and max(longe) <= longe_max
+    if volta_max is not None:            # depois da curva, a proa pedida ja nasce certa
+        novas = [p for p in s.pedidas if 50 < p < 130]
+        ok = ok and max(novas) - min(novas) <= volta_max
     if acima:
         cedo = [h for _, _, h, z in s.trilha if z < acima - 20]
         ok = ok and max(abs((h - 340 + 540) % 360 - 180) for h in cedo) < 0.5
@@ -560,6 +565,8 @@ if __name__ == "__main__":
                    vento_lido=(0, 0)),
         corre_rota("rota: so curva acima de 10.000 ft", "FIM DA ROTA", 40, vento=(270, 25), acima=10000),
         corre_rota("rota: piloto gira a proa e assume", "PILOTO ASSUMIU", 0, mexe=True),
+        corre_rota("rota: curva fechada nao leva a deriva do trecho antigo (Santiago)", "FIM DA ROTA", 6,
+                   rota="A -35.6 -71.75; B -35.55 -69.0", vento=(270, 60), volta_max=5),
         corre_perna(),
         corre_tanques(),
     ]

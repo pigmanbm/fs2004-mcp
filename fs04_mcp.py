@@ -634,10 +634,12 @@ def build_server():
             acima_ft = None
             la, lo = st["posicao"]["lat"], st["posicao"]["lon"]
             proa, tas, gs = st["proa_verdadeira"], max(st["tas_kt"], 60), st["gs_kt"]
-            # deriva medida: rumo andado menos a proa, so com as asas niveladas
+            # deriva medida: rumo andado menos a proa, so com as asas niveladas e ja na proa pedida
+            # (no comeco da curva o aviao ainda voa o rumo antigo)
             if ant is not None:
                 andou, rumo_real = _dist_rumo(ant[0], ant[1], la, lo)
-                if abs(st["inclinacao_graus"]) < 3 and abs(_dif(proa, ant[2])) < 1 and andou > 0.03:
+                na_proa = pedida is not None and abs(_dif(st["proa_mag"], pedida)) < 2.5
+                if na_proa and abs(st["inclinacao_graus"]) < 3 and abs(_dif(proa, ant[2])) < 1 and andou > 0.03:
                     nova = _clamp(_dif(rumo_real, proa), -25, 25)
                     deriva = nova if deriva is None else deriva + 0.4 * (nova - deriva)
                 if andou > 0.03:
@@ -658,6 +660,7 @@ def build_server():
             if dist <= antes or (dist < 8 and abs(_dif(rumo, proa)) > 100):
                 sit["passou_por"] = nome
                 i += 1
+                deriva = ant = None    # outro rumo, outra deriva: recomeca pelo vento lido
                 if i == len(pontos):
                     sit.update(fase="FIM DA ROTA", dist_nm=round(dist, 1))
                     return
@@ -666,8 +669,10 @@ def build_server():
             wca = math.degrees(math.asin(_clamp(st["meteo"]["vento_kt"] * math.sin(vento) / tas, -0.5, 0.5)))
             corr = wca if deriva is None else -deriva
             var = _dif(proa, st["proa_mag"])
-            alvo = round(rumo + corr - var) % 360
-            if pedida is None or abs(_dif(alvo, pedida)) >= 1:
+            certo = rumo + corr - var
+            alvo = pedida
+            if pedida is None or abs(_dif(certo, pedida)) > 0.8:   # folga: nao fica trocando 1 grau
+                alvo = round(certo) % 360
                 fs.process(writes=[_w(0x07CC, "<H", int(round(alvo / 360 * 65536)) % 65536)])
                 pedida = alvo
             falta = dist + sum(_dist_rumo(*pontos[k][1:], *pontos[k + 1][1:])[0] for k in range(i, len(pontos) - 1))
