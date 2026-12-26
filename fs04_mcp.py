@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 pigmanbm
 """
 fs04 MCP - ponte entre o Claude e o Flight Simulator 2004 via FSUIPC3.
 

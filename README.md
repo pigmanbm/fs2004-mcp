@@ -154,3 +154,11 @@ O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 - Joystick conectado pode brigar com os eixos.
 - `escrever_offset` escreve em qualquer offset, sem validar. Offset errado pode travar o simulador.
 - O comportamento muda de avião para avião.
+
+## Licença
+
+Copyright (C) 2026 pigmanbm. Distribuído sob a [GNU GPL v3](LICENSE).
+
+Você pode usar, estudar, modificar e redistribuir. Quem distribuir uma versão, modificada ou não, precisa manter esta licença e disponibilizar o código-fonte. O programa vem **sem garantia**.
+
+O Flight Simulator 2004, o FSUIPC e o MakeRunways são de seus respectivos donos, não fazem parte deste repositório e têm licenças próprias.
