@@ -528,6 +528,8 @@ def corre_tanques():
           b["tanques_gal"]["esq"] == b["tanques_gal"]["dir"] == 200, cheio["total_gal"] == 897,
           "erro" in demais, "erro" in voando, (rel["local"], rel["utc"]) == ("08:00", "12:00"),
           14 < rel.get("recarregou_em_s", 0) < 20, M.read_state()["comandos"]["trem"] == "baixado"]
+    real = [(548, 247, 0), (694, 278, 0), (648, 275, 0), (909, 339, 0), (327, 137, 0), (301, 135, 0), (748, 327, 25)]
+    ok += [g <= M.gasto_previsto(nm, v) * 1.1 for nm, g, v in real]
     s.fd = 0
     s.on = 0
     T["piloto_automatico"](proa_hold=True, proa=90)

@@ -276,7 +276,13 @@ def read_state():
 TANQUES = (("central", 0), ("esq", 8), ("esq_aux", 16), ("esq_ponta", 24),
            ("dir", 32), ("dir_aux", 40), ("dir_ponta", 48))
 CHEIO = 8388608
-GAL_POR_NM = 0.45      # Learjet 45 no FL300: 0,45 / 0,40 / 0,42 nas pernas de 26/12/2026
+GAL_FIXO, GAL_POR_NM, TAS_CRUZEIRO = 35, 0.37, 430
+
+
+def gasto_previsto(nm, vento_proa_kt=0):
+    """Learjet 45 a 30.000 ft e 280 kt, ajustado nas 7 pernas de 26/12/2026 (301 a 909 nm): 35 gal
+    de subida, aproximacao e solo mais 0,37 por milha DE AR. O real nunca passou do previsto + 10%."""
+    return GAL_FIXO + GAL_POR_NM * nm * TAS_CRUZEIRO / (TAS_CRUZEIRO - vento_proa_kt)
 LIMITE_PERNA_MIN = 120
 
 
@@ -566,8 +572,10 @@ def build_server():
         return read_state()
 
     @mcp.tool()
-    def radios(com1: float | None = None, nav1: float | None = None, xpdr: str | None = None) -> dict:
-        """Sintoniza COM1/NAV1 (ex.: 118.10, 110.50) e transponder (ex.: '7000')."""
+    def radios(com1: float | None = None, nav1: float | None = None, xpdr: str | None = None,
+               curso1: int | None = None) -> dict:
+        """Sintoniza COM1/NAV1 (ex.: 118.10, 110.50) e transponder (ex.: '2000').
+        curso1: curso (OBS) do NAV1, em graus magneticos."""
         w = []
         if com1 is not None:
             w.append(_w(0x034E, "<H", freq_to_bcd(com1)))
@@ -578,10 +586,13 @@ def build_server():
             if len(code) != 4 or any(c not in "01234567" for c in code):
                 raise ValueError("Transponder: 4 digitos de 0 a 7")
             w.append(_w(0x0354, "<H", int(code, 16)))
+        if curso1 is not None:
+            w.append(_w(0x0C4E, "<H", int(curso1) % 360))
         if w:
             fs.process(writes=w)
             time.sleep(0.4)  # FS aplica a escrita no ciclo seguinte
-        return read_state()["radios"]
+        obs = struct.unpack("<H", fs.process(reads=[(0x0C4E, 2)])[0])[0]
+        return {**read_state()["radios"], "curso1": obs}
 
     @mcp.tool()
     def pausa(pausar: bool) -> dict:
@@ -591,8 +602,9 @@ def build_server():
 
     @mcp.tool()
     def combustivel(perna_nm: float | None = None, abastecer_ate_gal: float | None = None,
-                    gal_por_nm: float = GAL_POR_NM) -> dict:
+                    vento_proa_kt: float = 0) -> dict:
         """Combustivel em galoes. perna_nm: diz o minimo pra sair (gasto previsto + 10%) e se da.
+        vento_proa_kt: vento de frente no cruzeiro (negativo = de cauda).
         abastecer_ate_gal: deixa o TOTAL nesse valor, asas primeiro; so no chao e parado."""
         t = _tanques()
         cap = sum(x["cap"] for x in t.values())
@@ -609,9 +621,10 @@ def build_server():
         total = sum(x["gal"] for x in t.values())
         r = {"total_gal": round(total), "cheio_gal": cap, "tanques_gal": {n: round(x["gal"]) for n, x in t.items()}}
         if perna_nm is not None:
-            minimo = perna_nm * gal_por_nm * 1.1
-            r.update(minimo_da_perna_gal=round(minimo), da_pra_perna=total >= minimo,
-                     sobra_na_chegada_gal=round(total - perna_nm * gal_por_nm))
+            gasto = gasto_previsto(perna_nm, _clamp(vento_proa_kt, -200, 200))
+            minimo = gasto * 1.1
+            r.update(gasto_previsto_gal=round(gasto), minimo_da_perna_gal=round(minimo), da_pra_perna=total >= minimo,
+                     sobra_na_chegada_gal=round(total - gasto))
         return r
 
     @mcp.tool()
@@ -1499,8 +1512,11 @@ def build_server():
         comp = comprimento_ft * 0.3048
         if comp - along < 900:
             return {"erro": "so ha %d m de pista pela frente" % (comp - along)}
-        return _iniciar_solo(_loop_decolar, lat_cabeceira, lon_cabeceira, rumo_verdadeiro, comp,
-                             velocidade_rotacao_kt, altitude_ft, proa_mag, velocidade_kt, vs_fpm, flaps)
+        r = _iniciar_solo(_loop_decolar, lat_cabeceira, lon_cabeceira, rumo_verdadeiro, comp,
+                          velocidade_rotacao_kt, altitude_ft, proa_mag, velocidade_kt, vs_fpm, flaps)
+        if st["radios"]["xpdr"] == "1200":
+            r = {**r, "aviso_transponder": "1200 e o VFR dos EUA, padrao de fabrica: fora de la, 2000"}
+        return r
 
     @mcp.tool()
     def solo_situacao(esperar_s: float = 0) -> dict:
