@@ -1050,7 +1050,7 @@ def build_server():
                 if real > elev + 15:                  # mais alta: sobe a rampa ja, senao toca antes
                     elev = real
                     sit["elevacao_usada_ft"] = "%d, medida agora (o arquivo diz %d)" % (elev, dito)
-                elif real < elev - 25 and dist < 300 and "pista_mais_baixa_ft" not in sit:
+                elif real < elev - 25 and dist < -2.5 * v and "pista_mais_baixa_ft" not in sit:   # so com as 10 leituras ja sobre a pista
                     sit["pista_mais_baixa_ft"] = round(elev - real)
                     toque = mira + (elev - real) / M2FT / tg
                     if arremeter and comp * 0.3048 - toque < v * v / 5.2 + 80:
@@ -1101,7 +1101,10 @@ def build_server():
                 if fora >= 4:
                     _arremeter(st, elev, rumo - var, "desvio %d m, rampa %+d ft" % (cross, erro_ft), sit)
                     return
-            if st["altitude_ft"] - elev <= 60 or st["no_chao"] or (dist < 200 and agl <= 60):
+            # Caracas, 26/12/2026: antes da cabeceira tem mar, 235 ft abaixo. Pista mais baixa so se decide
+            # em cima dela; enquanto isso segue descendo, que chao a mais de 85 ft ainda da folga
+            medindo = agl > 85 and dist > -3 * v and "pista_mais_baixa_ft" not in sit
+            if (st["altitude_ft"] - elev <= 60 and not medindo) or st["no_chao"] or (dist < 200 and agl <= 60):
                 break
             time.sleep(0.25)
         if parar.is_set():

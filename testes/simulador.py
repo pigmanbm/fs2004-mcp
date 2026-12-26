@@ -144,7 +144,7 @@ PISTA = (-7.265803, -35.901291, 125.0, 1646.0, 5246)   # Campina Grande 15
 VAR = -22.2
 
 
-def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=130, cai=(), chao_real=None,
+def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=130, cai=(), chao_real=None, antes=None,
           comp=None, toque=None, lembra=False, **k):
     lat0, lon0, rumo, elev, comp0 = PISTA
     comp = comp or comp0
@@ -156,6 +156,15 @@ def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=13
     s = Sim(lat0 + y / 1852 / 60, lon0 + x / 1852 / 60 / math.cos(math.radians(lat0)),
             rumo + proa, alt, ias, VAR, elev if chao_real is None else chao_real, **k)
     s.derruba_ap = list(cai)
+    if antes is not None:                 # terreno de outra altura antes da cabeceira (mar, barranco)
+        passo, pista = s.step, s.gr
+
+        def step(dt):
+            a = (s.lat - lat0) * 60 * 1852 * math.cos(r)
+            a += (s.lon - lon0) * 60 * 1852 * math.cos(math.radians(lat0)) * math.sin(r)
+            s.gr = pista if a >= -20 else antes
+            passo(dt)
+        s.step = step
     s.step(0.02)
     M.fs = s
     principal = threading.current_thread()
@@ -549,6 +558,7 @@ def M_viva():
 
 
 if __name__ == "__main__":
+    elev_teste = PISTA[3]
     casos = [
         corre("alinhado", "PAROU"),
         corre("1500 m a esquerda, proa 35 graus fora", "PAROU", lateral_m=-1500, dist_nm=14, proa=35),
@@ -567,6 +577,8 @@ if __name__ == "__main__":
               lembra=True, toque=(150, 520)),
         corre("mais baixa e curta: arremete em vez de varar", "ARREMETIDA", chao_real=1505, comp=4500),
         corre("e na segunda tentativa pousa", "PAROU", chao_real=1505, comp=4500, lembra=True, toque=(150, 500)),
+        corre("mar 235 ft abaixo antes da pista curta (Caracas): nao arremete a toa", "PAROU", antes=elev_teste - 235,
+              comp=4500, toque=(150, 520)),
         corre("pista 60 ft mais alta que no arquivo: nao toca antes dela", "PAROU", chao_real=1706,
               comp=9000, toque=(50, 600)),
         corre_solo("taxi: do fim da pista ate a cabeceira", "ALINHADO", "taxiar", along=932, cross=0.5, proa=-4.5),
