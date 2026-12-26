@@ -167,3 +167,15 @@ O comandante viu o Master Caution e a luz GEAR acenderem e apagarem sozinhos, co
 **Hipótese, ainda sem teste:** aviso de trem recolhido com a manete reduzida, que o AP leva a zero nas descidas.
 
 O toque em Comodoro (190 ft) foi a 304 m, com a mira em 300. Longe do nível do mar, a mira é obedecida.
+
+### Horas da sessão de 25/12/2026
+
+O diário do FS2004 não salvou a sessão. As horas abaixo são **estimativa** do Claude, refeitas pelas distâncias, altitudes e velocidades lidas no voo. As três primeiras são as menos precisas.
+
+| Perna | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | Total |
+|---|---|---|---|---|---|---|---|---|---|
+| Horas | 1,0 | 0,8 | 0,6 | 0,9 | 1,2 | 0,1 | 0,5 | 2,4 | 7,5 |
+
+A perna 8 passou do limite de 2 h por perna sem que o Claude percebesse durante o voo.
+
+**Em aberto:** a ponte marcar sozinha o tempo de cada perna e avisar quando o limite estiver chegando.

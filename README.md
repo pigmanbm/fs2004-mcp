@@ -149,7 +149,7 @@ O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 
 - Não cancele o pouso abaixo de 100 ft: na fase final o cancelamento zera as manetes. Deixe terminar ou assuma antes.
 - `taxiar` só anda em cima da pista: não conhece taxiways nem enxerga outros aviões.
-- `taxiar` voou uma vez no FS2004 (Florianópolis: parou a 0,7 m do eixo e 0,5° da proa). `decolar` voou duas vezes: em Florianópolis tombou depois de sair do chão; corrigida, em Porto Alegre saiu com as asas em 0,0° até o AP assumir. Só foi testado no Learjet 45.
+- `taxiar` e `decolar` foram usadas em cinco aeroportos no FS2004, só com o Learjet 45. O táxi parou sempre a menos de 1 m do eixo, mas em pista estreita (Melilla, 23 m) passou uns 2 m da beirada na meia-volta. A primeira decolagem, em Florianópolis, tombou depois de sair do chão; corrigida, saiu com as asas em 0° nas quatro seguintes.
 - Pista perto do nível do mar: o avião pode flutuar e tocar mais longe.
 - Joystick conectado pode brigar com os eixos.
 - `escrever_offset` escreve em qualquer offset, sem validar. Offset errado pode travar o simulador.
