@@ -413,35 +413,32 @@ class Perna:
 
 
 class Pistas:
-    """Elevacao que o simulador mostra de verdade, medida com o aviao em cima da pista.
-    O r5.csv pode errar: Cuiaba esta a 614 ft no arquivo e a 473 no cenario (26/12/2026), e o
-    toque saiu 740 m alem da mira. Aeroporto no FS2004 e plano: vale pra todas as cabeceiras."""
+    """Altura em que o cenario carregou a pista, medida embaixo do aviao. So pra segunda tentativa.
 
-    def __init__(self, arquivo=None):
-        self.arquivo, self.l = arquivo, []
-        try:
-            with open(arquivo, encoding="utf-8") as f:
-                self.l = json.load(f)
-        except (OSError, TypeError, ValueError):
-            pass
+    Cuiaba, 26/12/2026: o aeroporto (614 ft no r5.csv) chegou carregado 141 ft afundado e o toque
+    saiu 740 m alem da mira. Parado no mesmo lugar, recarregar o cenario devolveu os 614 ft. O
+    arquivo estava certo e o defeito e passageiro: por isso a medida vence em 20 min e nunca vai
+    pro disco. Guardar pra sempre faria o proximo pouso mirar 141 ft abaixo da pista."""
+
+    VALE_S = 1200
+
+    def __init__(self):
+        self.l = []
 
     def busca(self, lat, lon):
-        perto = [(_dist_rumo(lat, lon, p["lat"], p["lon"])[0], p["ft"]) for p in self.l]
+        perto = [(_dist_rumo(lat, lon, a, o)[0], ft) for a, o, ft, t in self.l if time.time() - t < self.VALE_S]
         perto = [x for x in perto if x[0] < 1.6]
         return min(perto)[1] if perto else None
 
     def aprende(self, lat, lon, ft):
-        self.l = [p for p in self.l if _dist_rumo(lat, lon, p["lat"], p["lon"])[0] >= 1.6]
-        self.l.append({"lat": round(lat, 4), "lon": round(lon, 4), "ft": round(ft)})
-        if self.arquivo:
-            try:
-                with open(self.arquivo, "w", encoding="utf-8") as f:
-                    json.dump(self.l, f)
-            except OSError:
-                pass
+        self.l = [p for p in self.l if _dist_rumo(lat, lon, p[0], p[1])[0] >= 1.6]
+        self.l.append((lat, lon, ft, time.time()))
+
+    def esquece(self):
+        self.l = []
 
 
-PISTAS = Pistas(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pistas.json"))
+PISTAS = Pistas()
 PERNA = Perna(os.path.join(os.path.dirname(os.path.abspath(__file__)), "perna.json"))
 
 
@@ -627,6 +624,7 @@ def build_server():
             return {"erro": "hora de 00:00 a 23:59"}
         b, pausa = fs.process(reads=[(0x0238, 5), (0x0264, 2)])
         ja_pausado = any(pausa)
+        PISTAS.esquece()                       # o cenario vai recarregar: medida velha nao vale
         utc = (b[3] * 60 + b[4] + (h * 60 + m) - (b[0] * 60 + b[1])) % 1440
         fs.process(writes=[(0x0238, bytes([h, m])), (0x023B, bytes([utc // 60, utc % 60]))])
         t0 = time.time()
@@ -1045,7 +1043,7 @@ def build_server():
                     if arremeter and comp * 0.3048 - toque < v * v / 5.2 + 80:
                         PISTAS.aprende(lat0, lon0, real)
                         _arremeter(st, elev, rumo - var, "a pista esta a %d ft e nao a %d: tocaria a %d m. "
-                                   "Ja anotei; e so pousar de novo" % (real, elev, toque), sit)
+                                   "Medida guardada por 20 min: pode pousar de novo" % (real, elev, toque), sit)
                         return
             rampa_ft = elev + (dist + mira) * M2FT * tg
             erro_ft = st["altitude_ft"] - rampa_ft
@@ -1102,9 +1100,9 @@ def build_server():
         st = read_state()
         if st["no_chao"]:
             real = st["altitude_ft"] - st["altura_agl_ft"]
-            PISTAS.aprende(lat0, lon0, real)
             if abs(real - dito) > 15:
-                sit["elevacao_real_ft"] = "%d (o arquivo diz %d): anotada pra proxima" % (real, dito)
+                sit["aviso_cenario"] = ("a pista carregou a %d ft e o arquivo diz %d: cenario torto. "
+                                        "Recarregar (acertar_relogio) conserta" % (real, dito))
         sit["fase"] = "PAROU" if not parar.is_set() else "CANCELADO"
 
     @mcp.tool()
@@ -1498,7 +1496,6 @@ def build_server():
         along, cross, herr = _na_pista(st, lat_cabeceira, lon_cabeceira, rumo_verdadeiro)
         if abs(cross) > 8 or abs(herr) > 6:
             return {"erro": "desalinhado: %.1f m do eixo, %.1f graus de proa" % (cross, herr)}
-        PISTAS.aprende(lat_cabeceira, lon_cabeceira, st["altitude_ft"] - st["altura_agl_ft"])
         comp = comprimento_ft * 0.3048
         if comp - along < 900:
             return {"erro": "so ha %d m de pista pela frente" % (comp - along)}
