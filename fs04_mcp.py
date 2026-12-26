@@ -1358,6 +1358,8 @@ def build_server():
         # 2) corrida
         fs.process(writes=_manete(0.95) + [_w(0x0BC8, "<H", 0)] + _freios(0, 0))
         dire = _Direcao()
+        # La Paz (13.310 ft), 26/12/2026: ar ralo, 30 kt em 8 s com os motores bons. O empuxo cai com o ar
+        minimo_8s = 35 * math.exp(-max(st["altitude_ft"], 0) / 27000)
         t0 = time.time()
         fase, prof, integ, pior = "corrida", 0.0, 0.0, 0.0
         ant_p = ant_b = None
@@ -1383,7 +1385,7 @@ def build_server():
                 if fase == "corrida" and para:
                     if abs(cross) > 10:
                         _abortar_decolagem(st, sit, "saiu do eixo: %d m" % cross)
-                    elif agora - t0 > 8 and gs < 35:
+                    elif agora - t0 > 8 and gs < minimo_8s:
                         _abortar_decolagem(st, sit, "nao acelera")
                     elif st["comandos"]["spoiler"] > 0.35:
                         _abortar_decolagem(st, sit, "spoiler aberto")

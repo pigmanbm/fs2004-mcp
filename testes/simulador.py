@@ -208,7 +208,7 @@ class SimSolo:
     PISTA = (-25.399315, -49.234463, 158.48, 3056.0, 4704)   # Curitiba Bacacheri 18
     VAR = -15.8
 
-    def __init__(s, along, cross, proa, motor2=1.0, tomba=-6.0, spoiler=0, resposta=1.0, trim_ail=0.0):
+    def __init__(s, along, cross, proa, motor2=1.0, tomba=-6.0, spoiler=0, resposta=1.0, trim_ail=0.0, empuxo=1.0):
         s.resposta = resposta     # 1 = Lear medido; mais ou menos = outro aviao
         lat0, lon0, rumo, elev, _ = s.PISTA
         r = math.radians(rumo)
@@ -219,7 +219,7 @@ class SimSolo:
         s.hdg, s.alt, s.gr = rumo + proa, elev + 4, elev
         s.v = s.vs = s.t = s.pitch = s.taxa = s.bank = s.giro = 0.0
         s.leme_real = s.potencia = 0.0
-        s.motor2, s.tomba = motor2, tomba
+        s.motor2, s.tomba, s.empuxo = motor2, tomba, empuxo
         s.o = {"thr": 0, "leme": 0, "prof": 0, "ail": 0, "be": 0, "bd": 0, "park": 1, "spo": spoiler,
                "flap": 0, "trem": 16383, "ap": 0, "hdg": 0, "alt": 0, "vs": 0, "spd": 0, "hh": 0, "ah": 0, "sh": 0, "ta": trim_ail, "tl": 0.0}
         s.on = 1
@@ -234,7 +234,7 @@ class SimSolo:
         ias = kt * (1 - s.alt * 1.45e-5)
         if s.on:
             freio = 6 * (o["be"] + o["bd"]) / 2 + (6 if o["park"] else 0)
-            ac = s.potencia * 3.6 - 0.12 - (0.6 if o["spo"] > 8000 else 0)
+            ac = s.potencia * 3.6 * s.empuxo - 0.12 - (0.6 if o["spo"] > 8000 else 0)
             if s.v < 0.05 and abs(ac) < freio + 0.1:
                 s.v = 0.0
             else:
@@ -308,7 +308,12 @@ class SimSolo:
                 for of, n in reads]
 
 
-def corre_solo(nome, espera, quem, along=0, cross=0, proa=0, mais=None, **k):
+LA_PAZ = (-16.513918, -68.1735, 271.89, 13310.0, 13116)
+CURITIBA = SimSolo.PISTA
+
+
+def corre_solo(nome, espera, quem, along=0, cross=0, proa=0, mais=None, pista=None, **k):
+    SimSolo.PISTA = pista or CURITIBA
     lat0, lon0, rumo, elev, comp = SimSolo.PISTA
     s = SimSolo(along, cross, proa, **k)
     M.fs = s
@@ -585,6 +590,10 @@ if __name__ == "__main__":
                    tomba=-30.0, mais={"altitude_ft": 20000}),
         corre_solo("decolagem com motor 2 fraco: nem sai", "ABORTADA", "decolar", along=100, motor2=0.8,
                    mais={"altitude_ft": 20000}),
+        corre_solo("La Paz: ar ralo, acelera devagar e decola", "NO AR", "decolar", along=111, pista=LA_PAZ,
+                   empuxo=0.6, mais={"altitude_ft": 30000}),
+        corre_solo("La Paz com metade do que devia: aborta", "ABORTADA", "decolar", along=111, pista=LA_PAZ,
+                   empuxo=0.3, mais={"altitude_ft": 30000}),
         corre_solo("decolagem desalinhada: recusa", "erro", "decolar", along=100, proa=15,
                    mais={"altitude_ft": 20000}),
         corre_rota("rota: vento de oeste de 25 kt", "FIM DA ROTA", 1.7, vento=(270, 25)),
