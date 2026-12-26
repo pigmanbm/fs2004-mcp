@@ -590,16 +590,28 @@ def build_server():
     @mcp.tool()
     def acertar_relogio(hora_local: str) -> dict:
         """Acerta a hora local do simulador ('08:00'), levando a UTC junto. Mexer so na local
-        nao segura: ao mudar de fuso o FS refaz a conta pela UTC."""
+        nao segura: ao mudar de fuso o FS refaz a conta pela UTC. O FS recarrega o cenario (~15 s)
+        e nisso se diz pausado e mostra a alavanca do trem em cima: so volta quando passar."""
         h, m = (int(x) for x in hora_local.split(":"))
         if not (0 <= h < 24 and 0 <= m < 60):
             return {"erro": "hora de 00:00 a 23:59"}
-        b = fs.process(reads=[(0x0238, 5)])[0]
+        b, pausa = fs.process(reads=[(0x0238, 5), (0x0264, 2)])
+        ja_pausado = any(pausa)
         utc = (b[3] * 60 + b[4] + (h * 60 + m) - (b[0] * 60 + b[1])) % 1440
         fs.process(writes=[(0x0238, bytes([h, m])), (0x023B, bytes([utc // 60, utc % 60]))])
+        t0 = time.time()
         time.sleep(0.4)
         b = fs.process(reads=[(0x0238, 5)])[0]
-        return {"local": "%02d:%02d" % (b[0], b[1]), "utc": "%02d:%02d" % (b[3], b[4])}
+        r = {"local": "%02d:%02d" % (b[0], b[1]), "utc": "%02d:%02d" % (b[3], b[4])}
+        if ja_pausado:
+            return {**r, "aviso": "o simulador ja estava pausado: a recarga acaba depois de despausar"}
+        seg = b[2]
+        while time.time() - t0 < 45:
+            time.sleep(0.5)
+            b, pausa = fs.process(reads=[(0x0238, 5), (0x0264, 2)])
+            if b[2] != seg and not any(pausa):          # o relogio voltou a andar
+                return {**r, "recarregou_em_s": round(time.time() - t0)}
+        return {**r, "aviso": "o simulador nao voltou a andar em 45 s: conferir antes de mexer o aviao"}
 
     # ------------------------------------------------------------------
     # Rota: ponto a ponto, corrigindo o vento sozinha

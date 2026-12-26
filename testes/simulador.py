@@ -372,6 +372,7 @@ class SimRota(Sim):
         s.taxa, s.fd, s.utc, s.local, s.chao = taxa, 0, 43200.0, 8 * 3600.0, 0
         s.tq = {0: [0, 359], 8: [0, 269], 32: [0, 269]}
         s.trilha, s.pedidas = [], []
+        s.recarga = -1.0          # ate quando o FS esta recarregando o cenario
 
     def step(s, dt):
         super().step(dt)
@@ -391,6 +392,7 @@ class SimRota(Sim):
                 s.fd = b[0]
             if off == 0x0238:
                 s.local = b[0] * 3600 + b[1] * 60
+                s.recarga = s.t + 15
             if off == 0x023B:
                 s.utc = b[0] * 3600 + b[1] * 60
             if 0x0B74 <= off < 0x0BAC:
@@ -408,6 +410,8 @@ class SimRota(Sim):
             elif off == 0x0B74: r = bytes(tq[:n])
             elif off == 0x0C1A: r = struct.pack("<H", int(s.taxa * 256))
             elif off == 0x2EE0: r = struct.pack("<I", s.fd)
+            elif off == 0x0264: r = struct.pack("<H", int(s.t < s.recarga))
+            elif off == 0x0BE8: r = struct.pack("<I", 0 if s.t < s.recarga else 16383)
             elif off == 0x0E90: r = struct.pack("<H", int(s.vento_lido[1]))
             elif off == 0x0E92: r = struct.pack("<H", int(s.vento_lido[0] / 360 * 65536) % 65536)
             out.append(r)
@@ -499,7 +503,13 @@ def corre_tanques():
     s.on, s.ias = 1, 0
     s.tq = {0: [0, 359], 8: [61, 269], 32: [61, 269]}
     M.fs = s
-    M.time = types.SimpleNamespace(time=lambda: s.t, sleep=lambda d: None)
+
+    def dorme(d):
+        s.t += d
+        if s.t >= s.recarga:              # recarregando, o relogio fica parado
+            s.utc += d
+            s.local += d
+    M.time = types.SimpleNamespace(time=lambda: s.t, sleep=dorme)
     c = T["combustivel"]
     a, b = c(perna_nm=648), c(perna_nm=648, abastecer_ate_gal=400)
     cheio, demais = c(abastecer_ate_gal=897), c(abastecer_ate_gal=1000)
@@ -509,7 +519,8 @@ def corre_tanques():
     rel = T["acertar_relogio"]("08:00")
     ok = [a["total_gal"] == 122, a["da_pra_perna"] is False, b["total_gal"] == 400, b["da_pra_perna"] is True,
           b["tanques_gal"]["esq"] == b["tanques_gal"]["dir"] == 200, cheio["total_gal"] == 897,
-          "erro" in demais, "erro" in voando, rel == {"local": "08:00", "utc": "12:00"}]
+          "erro" in demais, "erro" in voando, (rel["local"], rel["utc"]) == ("08:00", "12:00"),
+          14 < rel.get("recarregou_em_s", 0) < 20, M.read_state()["comandos"]["trem"] == "baixado"]
     s.fd = 0
     s.on = 0
     T["piloto_automatico"](proa_hold=True, proa=90)
