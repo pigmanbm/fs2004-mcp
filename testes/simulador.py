@@ -58,6 +58,7 @@ class Sim:
         s.vento, s.painel_mach, s.rajada = vento, painel_mach, rajada
         s.bank = s.vs = s.t = s.rud = s.brk = s.gs = 0.0
         s.on, s.thr, s.spo = 0, 0.3, 0
+        s.abre_spo = None   # altitude (ft) em que alguem abre o spoiler
         s.derruba_ap = []   # altitudes (ft) em que o AP cai
         s.ap = dict(m=1, h=1, a=1, s=1, hv=(hdg - var) % 360, av=alt, vv=0, sv=ias)
 
@@ -67,6 +68,8 @@ class Sim:
     def step(s, dt):
         s.t += dt
         a = s.ap
+        if s.abre_spo and s.alt < s.abre_spo:
+            s.abre_spo, s.spo = None, 16383
         if s.derruba_ap and s.alt < s.derruba_ap[0]:
             s.derruba_ap.pop(0)
             a["m"] = 0
@@ -144,7 +147,7 @@ PISTA = (-7.265803, -35.901291, 125.0, 1646.0, 5246)   # Campina Grande 15
 VAR = -22.2
 
 
-def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=130, cai=(), chao_real=None, antes=None,
+def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=130, cai=(), chao_real=None, antes=None, spo=None, aviso=None,
           comp=None, toque=None, lembra=False, **k):
     lat0, lon0, rumo, elev, comp0 = PISTA
     comp = comp or comp0
@@ -156,6 +159,7 @@ def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=13
     s = Sim(lat0 + y / 1852 / 60, lon0 + x / 1852 / 60 / math.cos(math.radians(lat0)),
             rumo + proa, alt, ias, VAR, elev if chao_real is None else chao_real, **k)
     s.derruba_ap = list(cai)
+    s.abre_spo = spo
     if antes is not None:                 # terreno de outra altura antes da cabeceira (mar, barranco)
         passo, pista = s.step, s.gr
 
@@ -195,7 +199,9 @@ def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=13
         ok = q["subiu_ft"] > 300
     if toque:
         ok = ok and toque[0] <= q["toque_apos_cabeceira_m"] <= toque[1]
-    campos = ("fase", "motivo", "quedas_do_ap", "toque_apos_cabeceira_m", "maior_desvio_m",
+    if aviso:
+        ok = ok and aviso in q
+    campos = ("fase", "motivo", "aviso_spoiler", "quedas_do_ap", "toque_apos_cabeceira_m", "maior_desvio_m",
               "sobra_de_pista_m", "subiu_ft")
     print("OK   " if ok else "FALHA", nome, {c: q[c] for c in campos if c in q})
     return ok
@@ -579,6 +585,8 @@ if __name__ == "__main__":
         corre("e na segunda tentativa pousa", "PAROU", chao_real=1505, comp=4500, lembra=True, toque=(150, 500)),
         corre("mar 235 ft abaixo antes da pista curta (Caracas): nao arremete a toa", "PAROU", antes=elev_teste - 235,
               comp=4500, toque=(150, 520)),
+        corre("abriram o spoiler na final (Caracas): fecha, avisa e pousa", "PAROU", spo=PISTA[3] + 200,
+              toque=(150, 520), aviso="aviso_spoiler"),
         corre("pista 60 ft mais alta que no arquivo: nao toca antes dela", "PAROU", chao_real=1706,
               comp=9000, toque=(50, 600)),
         corre_solo("taxi: do fim da pista ate a cabeceira", "ALINHADO", "taxiar", along=932, cross=0.5, proa=-4.5),

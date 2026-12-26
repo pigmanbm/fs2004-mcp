@@ -780,17 +780,23 @@ def build_server():
 
     @mcp.tool()
     def rota_situacao(esperar_s: float = 0, avisar_a_nm: float | None = None) -> dict:
-        """Como esta a rota. esperar_s (ate 25): volta na hora se mudar de ponto ou se o piloto
-        assumir. avisar_a_nm: volta tambem quando faltarem essas milhas pro fim da rota (descida)."""
+        """Como esta a rota. esperar_s (ate 25): volta na hora se mudar de ponto, se o piloto
+        assumir, se pausarem ou se algum alarme acender (spoiler, estol...). avisar_a_nm: volta tambem quando faltarem essas milhas pro fim da rota (descida)."""
+        def extra():                          # o que so aparecia no estado, e ninguem olhava em cruzeiro
+            st = read_state()
+            r = {"alarmes": [k for k, v in st["alarmes"].items() if v]} if any(st["alarmes"].values()) else {}
+            return {**r, "pausado": True} if st["pausado"] else r
         fim = time.time() + _clamp(esperar_s, 0, 25)
-        antes = rota["sit"].get("fase")
+        antes, ja = rota["sit"].get("fase"), extra()
         while time.time() < fim and rota["thread"] is not None and rota["thread"].is_alive():
             if rota["sit"].get("fase") != antes:
+                break
+            if extra() != ja:
                 break
             if avisar_a_nm is not None and rota["sit"].get("faltam_total_nm", 1e9) <= avisar_a_nm:
                 break
             time.sleep(0.2)
-        return {**rota["sit"], "perna": PERNA.resumo()}
+        return {**rota["sit"], **extra(), "perna": PERNA.resumo()}
 
     @mcp.tool()
     def rota_cancelar() -> dict:
@@ -884,6 +890,8 @@ def build_server():
             chao = st["no_chao"]
             log.append(round(cross_m, 1))
             agl = st["altura_agl_ft"]
+            if st["alarmes"]["spoiler_aberto_no_ar"]:
+                fs.process(writes=[_w(0x0BD0, "<I", 0)])
             if not chao and not arredondou and agl <= 35:
                 fs.process(writes=[_w(0x07F2, "<h", -300)])
                 arredondou = True
@@ -1001,6 +1009,11 @@ def build_server():
                 time.sleep(0.5)
                 continue
             ap = st["piloto_automatico"]
+            if st["alarmes"]["spoiler_aberto_no_ar"]:
+                # Caracas, 26/12/2026: o comandante abriu na final pra ver se alguem notava. Ninguem notou
+                fs.process(writes=[_w(0x0BD0, "<I", 0)])
+                sit["spoiler_aberto_na_final"] = sit.get("spoiler_aberto_na_final", 0) + 1
+                sit["aviso_spoiler"] = "alguem abriu o spoiler a %d ft do chao: fechei" % st["altura_agl_ft"]
             if st["crash"]:
                 sit.update(fase="crash")
                 return
@@ -1165,14 +1178,16 @@ def build_server():
     def pousar_situacao(esperar_s: float = 0) -> dict:
         """Como esta o pouso automatico (fase, distancia, desvio, rampa, resultado final).
         esperar_s (ate 25): segura a resposta esse tempo, mas volta NA HORA se a fase mudar
-        ou se o piloto automatico cair. Melhor que esperar as cegas entre consultas."""
+        se o piloto automatico cair ou se o spoiler abrir no ar (ele fecha e avisa). Melhor que esperar as cegas entre consultas."""
         fim = time.time() + _clamp(esperar_s, 0, 25)
-        antes = (pouso["sit"].get("fase"), pouso["sit"].get("quedas_do_ap"))
+        def marca():
+            return tuple(pouso["sit"].get(k) for k in ("fase", "quedas_do_ap", "spoiler_aberto_na_final"))
+        antes = marca()
         while time.time() < fim:
             t = pouso["thread"]
             if t is None or not t.is_alive():
                 break
-            if (pouso["sit"].get("fase"), pouso["sit"].get("quedas_do_ap")) != antes:
+            if marca() != antes:
                 break
             time.sleep(0.2)
         return dict(pouso["sit"])

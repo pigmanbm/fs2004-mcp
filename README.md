@@ -53,13 +53,18 @@ Nada de terceiros vem neste repositório: baixe cada um da página do autor. O p
 
 | Ferramenta | O que faz |
 |---|---|
-| `estado` | Posição, altitude, proa, velocidades, comandos, AP, rádios e meteo |
+| `estado` | Posição, altitude, proa, velocidades, comandos, AP, rádios, meteo, tempo de perna e alarmes |
 | `piloto_automatico` | Liga e desliga modos e ajusta proa, altitude, razão e velocidade |
 | `comandos` | Manete, flaps, trem, freio, profundor, aileron, leme, compensador e spoiler |
 | `pulso` | Aplica um comando por alguns segundos e volta ao neutro |
-| `radios` | COM1, NAV1 e transponder |
+| `radios` | COM1, NAV1, curso do NAV1 e transponder |
 | `pausa` | Pausa e despausa |
 | `velocidade_simulacao` | Velocidade do simulador, até 16x |
+| `acertar_relogio` | Hora local e UTC juntas; espera o FS2004 recarregar o cenário |
+| `combustivel` | Lê os tanques, prevê o gasto da perna + 10% e abastece |
+| `voar_rota` | Segue uma lista de pontos pela proa do AP, corrigindo o vento |
+| `rota_situacao` | Acompanha a rota; responde na hora se pausarem ou se um alarme acender |
+| `rota_cancelar` | Para de seguir a rota |
 | `final` | Distância, desvio lateral e altura em relação à rampa |
 | `pousar` | Pouso automático: eixo, rampa, velocidade, arredondamento e freio |
 | `pousar_situacao` | Acompanha o pouso em andamento |
@@ -70,6 +75,16 @@ Nada de terceiros vem neste repositório: baixe cada um da página do autor. O p
 | `solo_situacao` | Acompanha o táxi ou a decolagem |
 | `solo_cancelar` | Interrompe o táxi ou a decolagem |
 | `ler_offset` / `escrever_offset` | Acesso cru aos offsets do FSUIPC |
+
+### Plano do dia num arquivo só
+
+`ferramentas/plano_do_dia.py` escreve um único `.PLN` do FS2004 com todas as pernas do dia e os pontos de cada uma no meio:
+
+```
+python ferramentas/plano_do_dia.py r5.csv dia.PLN SVMI SKBO SEQU
+```
+
+Cada aeroporto aceita pista e pontos: `"SVMI/9:MAR3 10.80 -67.80"`. O arquivo gerado ainda não foi carregado no GPS do simulador.
 
 ## O projeto por trás
 
@@ -136,6 +151,10 @@ Os valores do pouso vieram de voo, não de manual. No diário são 13 voos entre
 | São Paulo, Curitiba e Florianópolis: tocou no eixo e ziguezagueou na frenagem. O desvio ficou em até 1,6 m, mas o nariz abria uns 8° para cada lado abaixo de 30 kt | Leme conforme a velocidade, e só quando passa de 3 m do eixo ou 1,5° de proa. Tocou alinhado, rola reto |
 | Florianópolis: na primeira decolagem automática, tombou 72° à esquerda logo ao sair do chão e raspou a asa. O compensador de aileron estava em −17% (quem girou ainda não se sabe) | `decolar` zera os compensadores, tira AP e yaw damper, põe o rumo do AP na pista e segura as asas com mais força; `estado` mostra `compensador_aileron` e o alarme `compensador_lateral_torto` |
 
+| La Paz, a 13.310 ft: decolagem abortada com os motores bons, porque a ponte exigia 35 kt em 8 s | O limite acompanha a densidade do ar |
+| Cuiabá: tocou a 1.038 m. O cenário tinha carregado a pista 141 ft mais baixa que no arquivo, e voltou ao normal ao recarregar | A `pousar` mede o chão e corrige a rampa, ou arremete se a pista não der |
+| Caracas: o comandante abriu os spoilers na final, como teste, e ninguém percebeu | A `pousar` fecha o spoiler e avisa; a `rota_situacao` mostra os alarmes |
+
 O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 
 | | 21/12 | 22/12 |
@@ -145,14 +164,16 @@ O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 
 ## Testes sem o simulador
 
-`python testes/simulador.py` roda pouso, táxi e decolagem num avião simplificado, sem Windows nem FS2004. São 26 casos: pouso com vento, rajada, painel em Mach, chegada alta ou torta e queda do piloto automático; táxi, alinhamento, decolagem torta, compensador esquecido e motor fraco. A física é grosseira: serve para pegar erro de lógica, não para calibrar pouso.
+`python testes/simulador.py` roda pouso, rota, táxi e decolagem num avião simplificado, sem Windows nem FS2004. São 43 casos: pouso com vento, rajada, painel em Mach, chegada alta ou torta, queda do piloto automático, spoiler aberto e pista em outra altura; rota com vento em até 16x; táxi, alinhamento, decolagem torta, compensador esquecido, motor fraco e ar ralo. A física é grosseira: serve para pegar erro de lógica, não para calibrar pouso.
 
 ## Cuidados
 
 - Não cancele o pouso abaixo de 100 ft: na fase final o cancelamento zera as manetes. Deixe terminar ou assuma antes.
 - `taxiar` só anda em cima da pista: não conhece taxiways nem enxerga outros aviões.
-- `taxiar` e `decolar` foram usadas em cinco aeroportos no FS2004, só com o Learjet 45. O táxi parou sempre a menos de 1 m do eixo, mas em pista estreita (Melilla, 23 m) passou uns 2 m da beirada na meia-volta. A primeira decolagem, em Florianópolis, tombou depois de sair do chão; corrigida, saiu com as asas em 0° nas quatro seguintes.
+- `taxiar` e `decolar` foram usadas em mais de 15 aeroportos no FS2004, só com o Learjet 45. O táxi parou sempre a menos de 1 m do eixo, mas em pista estreita (Melilla, 23 m) passou uns 2 m da beirada na meia-volta. A primeira decolagem, em Florianópolis, tombou depois de sair do chão; corrigida, não aconteceu de novo.
 - Pista perto do nível do mar: o avião pode flutuar e tocar mais longe.
+- A previsão de `combustivel` foi ajustada para um único avião, o Learjet 45 a 30.000 ft e 280 kt.
+- A ponte não enxerga teclado, menus nem janelas: só o efeito deles no avião.
 - Joystick conectado pode brigar com os eixos.
 - `escrever_offset` escreve em qualquer offset, sem validar. Offset errado pode travar o simulador.
 - O comportamento muda de avião para avião.

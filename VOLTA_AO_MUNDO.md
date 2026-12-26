@@ -24,6 +24,21 @@ Este projeto é o campo de provas da ponte. A cada perna aparece uma situação 
 | 6 | Montevidéu: Carrasco (SUMU) → Melilla (SUAA) | 201 m | 0,2 m | 408 m |
 | 7 | Montevidéu (SUAA) → Buenos Aires (SABE, Aeroparque) | 657 m | 0,6 m | 604 m |
 | 8 | Buenos Aires (SABE) → Comodoro Rivadavia (SAVC) | 304 m | 2,3 m | 1.434 m |
+| 9 | Comodoro Rivadavia (SAVC) → Puerto Williams (SCGZ), a mais ao sul | 205 m | 1,0 m | 404 m |
+| 10 | Puerto Williams (SCGZ) → José de San Martín (SAWS), pista de grama | 202 m | 1,4 m | 404 m |
+| 11 | José de San Martín (SAWS) → Santiago (SCTB, Tobalaba) | 149 m | 0,5 m | 297 m |
+| 12 | Santiago (SCTB) → Assunção (SGAS) | 307 m | 0,2 m | 2.140 m |
+| 13 | Assunção (SGAS) → Campo Grande (SBCG) | 301 m | 0,8 m | 1.421 m |
+| 14 | Campo Grande (SBCG) → Cuiabá (SBCY) | 1.038 m | 0,6 m | 545 m |
+| 15 | Cuiabá (SBCY) → La Paz (SLLP) | 253 m | 1,5 m | 2.544 m |
+| 16 | La Paz (SLLP) → Lima (SPIM) | 349 m | 0,4 m | 2.270 m |
+| 17 | Lima (SPIM) → Rio Branco (SBRB) | 336 m | 1,5 m | 1.017 m |
+| 18 | Rio Branco (SBRB) → Porto Velho (SBPV) | 385 m | 0,2 m | 1.174 m |
+| 19 | Porto Velho (SBPV) → Manaus (SBEG) | 307 m | 0,9 m | 1.536 m |
+| 20 | Manaus (SBEG) → Boa Vista (SBBV) | 327 m | 0,8 m | 1.506 m |
+| 21 | Boa Vista (SBBV) → Caracas (SVMI) | 302 m | 0,2 m | 2.332 m |
+
+**Faltam na América do Sul:** Bogotá e Quito na ida; Guianas e os outros estados na volta.
 
 Todas com o Learjet 45, com pouso automático e reverso. O toque é medido a partir da cabeceira.
 
@@ -178,4 +193,73 @@ O diário do FS2004 não salvou a sessão. As horas abaixo são **estimativa** d
 
 A perna 8 passou do limite de 2 h por perna sem que o Claude percebesse durante o voo.
 
-**Em aberto:** a ponte marcar sozinha o tempo de cada perna e avisar quando o limite estiver chegando.
+**Resolvido na perna 12:** a ponte marca o tempo de cada perna e avisa quando o limite está chegando.
+
+### Perna 9: ler antes de falar
+
+O Claude anunciou "passando de 10.000" e curvou a 9.031 ft. O comandante estava olhando o altímetro.
+
+**Ficou:** altitude só se anuncia depois de lida. A `voar_rota` espera o altímetro passar do valor pedido (`curvar_acima_ft`) para virar.
+
+### Pernas 10 e 11: o relógio
+
+Mudar só a hora local não segura: ao trocar de fuso, o FS2004 refaz a conta pela UTC, e o relógio pulou de 8h para 12h55. E, ao mudar a hora, o cenário recarrega: por alguns segundos o simulador se diz pausado e mostra a alavanca do trem em cima.
+
+**Ficou:** `acertar_relogio` muda as duas horas e só volta quando a recarga termina.
+
+### Perna 12: o avião leva a rota sozinho
+
+Estreia da `voar_rota`: 850 nm pela proa do piloto automático, com o vento corrigido pela deriva medida. Na curva, ela carregava a correção do trecho antigo; passou a medir só quando o avião está na proa pedida.
+
+### Perna 14: a pista que afundou
+
+Em Cuiabá o toque foi a 1.038 m. O arquivo dizia 614 ft e o simulador mostrava 473. A primeira conclusão foi que o arquivo estava errado, e a ponte passou a guardar a altura medida. Parado no mesmo lugar, ao recarregar o cenário, a pista voltou aos 614 ft: o defeito era do cenário carregado, e guardar a medida para sempre estragaria o pouso seguinte.
+
+**Ficou:** a medida vale 20 minutos e nunca vai para o disco.
+
+### Perna 15: rádio também é voo
+
+O comandante perguntou do transponder. Estava em 1200, o código dos Estados Unidos, desde a decolagem. E o NAV estava na frequência certa por acaso, com o curso errado.
+
+**Ficou:** a `decolar` avisa se o transponder estiver em 1200, e a `radios` ajusta o curso junto com a frequência.
+
+### Combustível: a regra é do comandante
+
+Gasto da perna mais 10%, e só se reabastece quando o tanque não cobre. A conta de 0,45 galão por milha ignorava subida e vento. Com as pernas voadas, virou 35 galões fixos mais 0,37 por milha de ar.
+
+| | Previsto | Gasto |
+|---|---|---|
+| La Paz → Lima | 293 | 270 |
+| Porto Velho → Manaus | 190 | 174 |
+| Manaus → Boa Vista | 178 | 172 |
+| Boa Vista → Caracas | 301 | 301 |
+
+### Perna 16: decolar a 13.310 ft
+
+A primeira tentativa em La Paz foi abortada pela própria ponte, que exigia 35 kt em 8 segundos. No ar ralo o avião fez uns 30. Na segunda, saiu do chão com 1.850 m de corrida.
+
+**Ficou:** o limite acompanha a altitude. A bancada, refeita com o empuxo de lá, deu 2.158 m de pista sobrando; no simulador foram 2.160.
+
+### Pernas 16 a 21: seis seguidas
+
+O comandante deixou a tela gravando e o Claude encadeou seis pernas. A final é interceptada uns 2.700 ft acima da pista, nivelado, em 4x; a rampa desce em 2x e as últimas 3 milhas em 1x.
+
+### Perna 21: a tecla na final
+
+O comandante apertou uma tecla na final de Caracas para ver quando o Claude perceberia. Não percebeu. Eram os spoilers: no teclado brasileiro, o `;` ocupa o lugar da `/` do teclado americano. O único rastro nos números lidos foi a velocidade cair de 116,7 para 115 kt.
+
+**Ficou:** a `pousar` fecha o spoiler e avisa. Isso só foi testado na bancada.
+
+No mesmo pouso apareceu outro defeito: antes da cabeceira tem mar, 235 ft abaixo da pista, e a ponte tomava isso por pista afundada. Com 3,5 km não fez diferença; numa pista curta, arremeteria à toa. Agora ela só decide depois de estar em cima da pista.
+
+### Horas da sessão de 26/12/2026
+
+Medidas pelo relógio do simulador.
+
+| Perna | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | Total |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Horas | 1,7 | 1,9 | 1,9 | 2,3 | 0,9 | 0,9 | 2,0 | 1,9 | 1,6 | 0,9 | 1,2 | 1,2 | 2,0 | 20,4 |
+
+## Mais para a frente
+
+**Uma volta ao mundo dentro da volta ao mundo:** contornar a Antártica, ideia do comandante. No FS2004, de Puerto Williams até a base chilena Teniente Marsh (SCRM) são uns 510 nm.
