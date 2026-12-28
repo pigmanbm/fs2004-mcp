@@ -603,7 +603,7 @@ def build_server():
     @mcp.tool()
     def combustivel(perna_nm: float | None = None, abastecer_ate_gal: float | None = None,
                     vento_proa_kt: float = 0) -> dict:
-        """Combustivel em galoes. perna_nm: diz o minimo pra sair (gasto previsto + 10%) e se da.
+        """Combustivel em galoes. perna_nm: diz o minimo pra sair (gasto previsto + 10% + 100 gal) e se da.
         vento_proa_kt: vento de frente no cruzeiro (negativo = de cauda).
         abastecer_ate_gal: deixa o TOTAL nesse valor, asas primeiro; so no chao e parado."""
         t = _tanques()
@@ -622,7 +622,7 @@ def build_server():
         r = {"total_gal": round(total), "cheio_gal": cap, "tanques_gal": {n: round(x["gal"]) for n, x in t.items()}}
         if perna_nm is not None:
             gasto = gasto_previsto(perna_nm, _clamp(vento_proa_kt, -200, 200))
-            minimo = gasto * 1.1
+            minimo = gasto * 1.1 + 100  # pousa sempre com 100 gal ou mais
             r.update(gasto_previsto_gal=round(gasto), minimo_da_perna_gal=round(minimo), da_pra_perna=total >= minimo,
                      sobra_na_chegada_gal=round(total - gasto))
         return r
@@ -735,13 +735,8 @@ def build_server():
             time.sleep(0.6)
         sit["fase"] = "CANCELADA"
 
-    @mcp.tool()
-    def voar_rota(pontos: str, curvar_acima_ft: float | None = None) -> dict:
-        """Segue pontos em sequencia mexendo so na PROA do piloto automatico: corrige o vento
-        medindo a deriva e antecipa as curvas. pontos: 'VALE1 -35.5 -71.5; VALE2 -34.1 -70.78'.
-        curvar_acima_ft: segue reto ate o altimetro passar dessa altitude e so entao vira.
-        Altitude e velocidade continuam com quem chama. Vale em qualquer velocidade de simulacao.
-        Girar a proa ou desligar o AP devolve o comando ao piloto. Acompanhe com rota_situacao."""
+    def _ler_pontos(pontos):
+        """'A 45.32 -75.67; B ...' vira [(nome, lat, lon)], ou {"erro": ...}."""
         lista = []
         for p in pontos.replace("\n", ";").split(";"):
             c = p.replace(",", " ").split()
@@ -753,8 +748,18 @@ def build_server():
             if abs(la) > 90 or abs(lo) > 180:
                 return {"erro": "coordenada impossivel em %s" % c[0]}
             lista.append((c[0], la, lo))
-        if not lista:
-            return {"erro": "nenhum ponto"}
+        return lista or {"erro": "nenhum ponto"}
+
+    @mcp.tool()
+    def voar_rota(pontos: str, curvar_acima_ft: float | None = None) -> dict:
+        """Segue pontos em sequencia mexendo so na PROA do piloto automatico: corrige o vento
+        medindo a deriva e antecipa as curvas. pontos: 'VALE1 -35.5 -71.5; VALE2 -34.1 -70.78'.
+        curvar_acima_ft: segue reto ate o altimetro passar dessa altitude e so entao vira.
+        Altitude e velocidade continuam com quem chama. Vale em qualquer velocidade de simulacao.
+        Girar a proa ou desligar o AP devolve o comando ao piloto. Acompanhe com rota_situacao."""
+        lista = _ler_pontos(pontos)
+        if isinstance(lista, dict):
+            return lista
         st = read_state()
         if st["no_chao"] or not st["piloto_automatico"]["master"]:
             return {"erro": "so no ar e com o piloto automatico ligado"}
@@ -785,7 +790,11 @@ def build_server():
         def extra():                          # o que so aparecia no estado, e ninguem olhava em cruzeiro
             st = read_state()
             r = {"alarmes": [k for k, v in st["alarmes"].items() if v]} if any(st["alarmes"].values()) else {}
-            return {**r, "pausado": True} if st["pausado"] else r
+            if st["pausado"]:                 # o FS se diz pausado enquanto carrega cenario: so vale se durar
+                time.sleep(3)
+                if read_state()["pausado"]:
+                    return {**r, "pausado": True}
+            return r
         fim = time.time() + _clamp(esperar_s, 0, 25)
         antes, ja = rota["sit"].get("fase"), extra()
         while time.time() < fim and rota["thread"] is not None and rota["thread"].is_alive():
@@ -859,9 +868,12 @@ def build_server():
                         max_segundos, comprimento_ft, reverso)
 
     def _rolagem(lat_cabeceira, lon_cabeceira, rumo_verdadeiro, frear=True, ate_kt=8.0,
-                 max_segundos=90.0, comprimento_ft=None, reverso=False, parar=None):
+                 max_segundos=90.0, comprimento_ft=None, reverso=False, parar=None, no_mar=False):
         t0 = time.time()
         log = []
+        flare = None            # arredondamento no profundor (pista ao nivel do mar)
+        flare_max = 0.0
+        traco, ultimo = [], 0.0        # [agl, vs, arfagem, profundor, m da cabeceira], dos 130 ft ao toque
         manete_zero = [_w(0x07DC, "<I", 0)]   # desliga o autothrottle junto
         manete_zero += [_w(off, "<h", 0) for off in (0x088C, 0x0924, 0x09BC, 0x0A54)]
         cortou = arredondou = False
@@ -892,10 +904,43 @@ def build_server():
             agl = st["altura_agl_ft"]
             if st["alarmes"]["spoiler_aberto_no_ar"]:
                 fs.process(writes=[_w(0x0BD0, "<I", 0)])
+            # Pista ao nivel do mar: a altitude-alvo do AP nao aceita negativo, entao ele captura os
+            # 0 ft e flutua (Florianopolis 674 m, Belize 811, Nova Orleans 767, mira em 300). Solta so a
+            # trava de altitude, que libera o profundor, e arredonda pela arfagem que da a razao pedida
+            if agl < 125 and toque_m is None and time.time() - ultimo >= 0.3:
+                ultimo = time.time()
+                traco.append([round(agl), round(st["vs_fpm"]), round(st["arfagem_graus"], 1),
+                              round(flare["u"], 2) if flare else 0, round(along_m)])
+            if no_mar and not chao and agl <= 120:
+                agora = time.time()
+                if flare is None:
+                    flare = {"arf": st["arfagem_graus"], "vs": st["vs_fpm"], "soma": 0.0, "t": agora,
+                             "ant": st["arfagem_graus"], "u": 0.0, "topo": st["arfagem_graus"]}
+                    fs.process(writes=[_w(0x07D0, "<I", 0)])
+                dt = max(0.02, agora - flare["t"])
+                quer_vs = max(-650.0, -330 - 8.0 * max(0.0, agl - 7))     # rampa ate uns 30 ft; o resto e o efeito solo
+                por_grau = max(80.0, gs * 101.27 * math.pi / 180)        # ft/min por grau de rampa
+                quer_arf = flare["arf"] + _clamp((quer_vs - flare["vs"]) / por_grau
+                                                 + (quer_vs - st["vs_fpm"]) / por_grau * 0.25, -2.5, 3.0)
+                # arredondando o nariz so sobe ou espera: empurrar perto do chao vira gangorra
+                flare["topo"] = max(flare["topo"], quer_arf)
+                quer_arf = max(quer_arf, flare["topo"] - 1.0)
+                erro_arf = quer_arf - st["arfagem_graus"]
+                taxa = (st["arfagem_graus"] - flare["ant"]) / dt
+                flare["soma"] = _clamp(flare["soma"] + erro_arf * dt * 0.25, -0.3, 0.5)
+                flare["u"] += _clamp(_clamp(erro_arf * 0.13 - taxa * 0.05 + flare["soma"], -0.25, 0.6)
+                                     - flare["u"], -0.12, 0.12)
+                flare["t"], flare["ant"] = agora, st["arfagem_graus"]
+                flare_max = max(flare_max, st["arfagem_graus"])
+                fs.process(writes=[_w(0x0BB2, "<h", int(ELEVATOR_SIGN * flare["u"] * 16383))])
+                arredondou = True
+            elif flare is not None and chao and flare["u"]:
+                flare["u"] = 0.0
+                fs.process(writes=[_w(0x0BB2, "<h", 0)])
             if not chao and not arredondou and agl <= 35:
                 fs.process(writes=[_w(0x07F2, "<h", -300)])
                 arredondou = True
-            if not cortou and (chao or (agl <= 20 and along_m > 0)):
+            if not cortou and (chao or (agl <= (35 if no_mar else 20) and along_m > 0)):
                 fs.process(writes=manete_zero)
                 cortou = True
                 corte_agl = agl
@@ -941,6 +986,8 @@ def build_server():
                 w += [_w(0x0BC4, "<h", b), _w(0x0BC6, "<h", b)]
             fs.process(writes=w)
             time.sleep(0.1 if chao else 0.08)
+        if flare is not None:
+            fs.process(writes=[_w(0x0BB2, "<h", 0)])
         fs.process(writes=[_w(0x0BBA, "<h", 0), _w(0x0BC4, "<h", 0), _w(0x0BC6, "<h", 0),
                            _w(0x0BD0, "<i", 0)]
                           + [_w(off, "<h", 0) for off in (0x088C, 0x0924, 0x09BC, 0x0A54)])
@@ -953,9 +1000,11 @@ def build_server():
         res = {
             "desvio_inicial_m": log[0] if log else None,
             "maior_desvio_m": max(log, key=abs) if log else None,
+            **({"arfagem_max_no_arredondamento": round(flare_max, 1)} if flare is not None else {}),
             "desvio_final_m": log[-1] if log else None,
             "toque_apos_cabeceira_m": round(toque_m) if toque_m is not None else None,
             "corte_motor_agl_ft": corte_agl,
+            "traco_agl_vs_arf_prof_m": traco[-40:],
             "corrigiu_com_leme": usou_leme,
             "parou_apos_cabeceira_m": round(along_m),
             "amostras": len(log),
@@ -980,12 +1029,50 @@ def build_server():
                 w.append(_w(0x07E8, "<I", int(mach * kt / st["ias_kt"] * 65536)))
         return w
 
-    def _arremeter(st, elev_ft, rumo_mag, motivo, sit):
-        fs.process(writes=_zera_compensadores() + [_w(0x07BC, "<I", 1), _w(0x0BD0, "<I", 0), _w(0x07F2, "<h", 1800), _w(0x07D4, "<I", int((elev_ft + 3000) / M2FT * 65536)),
+    def _arremeter(st, elev_ft, rumo_mag, motivo, sit, vel, parar):
+        """Primeiro velocidade, depois subida. Na Guatemala (28/12/2026) subia a 1800 ft/min desde
+        o inicio: com o AP desligado outra vez o nariz foi a 25 graus e a velocidade caiu a 116 nos."""
+        fs.process(writes=_zera_compensadores() + [_w(0x07BC, "<I", 1), _w(0x0BD0, "<I", 0), _w(0x07F2, "<h", 600), _w(0x07D4, "<I", int((elev_ft + 3000) / M2FT * 65536)),
                            _w(0x07CC, "<H", int(round((rumo_mag % 360) / 360 * 65536)) % 65536),
                            _w(0x07C8, "<I", 1), _w(0x07D0, "<I", 1), _w(0x07DC, "<I", 1)]
-                   + _alvo_velocidade(st, 160))
-        sit.update(fase="ARREMETIDA", motivo=motivo)
+                   + _alvo_velocidade(st, vel + 60))
+        sit.update(fase="ARREMETIDA", motivo=motivo, subida="ganhando velocidade")
+        fim, quedas, trem, flap, devagar = time.time() + 90, 0, False, False, False
+        while not parar.is_set() and time.time() < fim:
+            time.sleep(0.25)
+            st = read_state()
+            if st["pausado"]:
+                continue
+            if st["crash"]:
+                sit["subida"] = "crash"
+                return
+            ias = st["ias_kt"]
+            if not st["piloto_automatico"]["master"]:
+                # lento ou empinado e sem ninguem no comando vira estol: religa ate 3 vezes
+                quedas += 1
+                if quedas > 3 or (ias > vel + 25 and st["arfagem_graus"] < 15):
+                    sit.update(fase="CANCELADO", subida="piloto automatico desligado: o comando e seu")
+                    return
+                fs.process(writes=[_w(0x07BC, "<I", 1), _w(0x07C8, "<I", 1), _w(0x07D0, "<I", 1), _w(0x07DC, "<I", 1),
+                                   _w(0x07F2, "<h", 300)])
+                sit["religou_na_subida"], devagar = quedas, True
+                continue
+            if devagar and ias > vel:
+                devagar = False
+                fs.process(writes=[_w(0x07F2, "<h", 600)])
+            if not trem and st["vs_fpm"] > 300 and ias > vel:
+                trem = True
+                fs.process(writes=[_w(0x0BE8, "<I", 0)])
+            if not flap and ias >= vel + 10:
+                flap = True
+                fs.process(writes=[_w(0x0BDC, "<I", int(0.33 * 16383))])
+            if flap and trem and ias >= vel + 35:
+                fs.process(writes=[_w(0x0BDC, "<I", 0), _w(0x07F2, "<h", 1800)])
+                sit["subida"] = "pronta: %d nos, subindo a 1800 ft/min" % ias
+                return
+        sit.setdefault("subida", "")
+        if sit["subida"] == "ganhando velocidade":
+            sit["subida"] = "nao ganhou velocidade em 90 s: confira"
 
     def _loop_pouso(lat0, lon0, rumo, elev, comp, vel, mira, rampa, reverso, arremeter, parar, sit):
         ux, uy = math.sin(math.radians(rumo)), math.cos(math.radians(rumo))
@@ -1028,7 +1115,7 @@ def build_server():
                 fs.process(writes=[_w(0x07BC, "<I", 1)])
                 if arremeter and st["altitude_ft"] - elev < 500:
                     _arremeter(st, elev, rumo - ((st["proa_verdadeira"] - st["proa_mag"] + 540) % 360 - 180),
-                               "piloto automatico caiu a %d ft" % (st["altitude_ft"] - elev), sit)
+                               "piloto automatico caiu a %d ft" % (st["altitude_ft"] - elev), sit, vel, parar)
                     return
                 sit["aviso"] = "o piloto automatico caiu e foi religado"
                 vs_ant = None
@@ -1069,7 +1156,7 @@ def build_server():
                     if arremeter and comp * 0.3048 - toque < v * v / 5.2 + 80:
                         PISTAS.aprende(lat0, lon0, real)
                         _arremeter(st, elev, rumo - var, "a pista esta a %d ft e nao a %d: tocaria a %d m. "
-                                   "Medida guardada por 20 min: pode pousar de novo" % (real, elev, toque), sit)
+                                   "Medida guardada por 20 min: pode pousar de novo" % (real, elev, toque), sit, vel, parar)
                         return
             rampa_ft = elev + (dist + mira) * M2FT * tg
             erro_ft = st["altitude_ft"] - rampa_ft
@@ -1105,26 +1192,26 @@ def build_server():
                        vs_alvo=vs, deriva_graus=round(deriva, 1), pior_desvio_ultimas_3nm_m=round(pior))
             # alto demais pra ainda tocar no comeco da pista: arremete em qualquer altura
             if arremeter and not st["no_chao"] and dist < 1852 and erro_ft > 150:
-                _arremeter(st, elev, rumo - var, "alto demais: %+d ft da rampa" % erro_ft, sit)
+                _arremeter(st, elev, rumo - var, "alto demais: %+d ft da rampa" % erro_ft, sit, vel, parar)
                 return
             # criterio de aproximacao estabilizada, dos 300 ft pra baixo
             if arremeter and 60 < st["altitude_ft"] - elev < 300:
                 ruim = abs(cross) > 20 or erro_ft < -60 or erro_ft > 80
                 fora = fora + 1 if ruim else 0
                 if fora >= 4:
-                    _arremeter(st, elev, rumo - var, "desvio %d m, rampa %+d ft" % (cross, erro_ft), sit)
+                    _arremeter(st, elev, rumo - var, "desvio %d m, rampa %+d ft" % (cross, erro_ft), sit, vel, parar)
                     return
             # Caracas, 26/12/2026: antes da cabeceira tem mar, 235 ft abaixo. Pista mais baixa so se decide
             # em cima dela; enquanto isso segue descendo, que chao a mais de 85 ft ainda da folga
             medindo = agl > 85 and dist > -3 * v and "pista_mais_baixa_ft" not in sit
-            if (st["altitude_ft"] - elev <= 60 and not medindo) or st["no_chao"] or (dist < 200 and agl <= 60):
+            if (st["altitude_ft"] - elev <= (120 if elev < 150 else 60) and not medindo) or st["no_chao"] or (dist < 200 and agl <= (120 if elev < 150 else 60)):
                 break
             time.sleep(0.25)
         if parar.is_set():
             sit.update(fase="CANCELADO", motivo="pedido")
             return
         sit["fase"] = "toque e rolagem"
-        res = _rolagem(lat0, lon0, rumo, True, 8.0, 120.0, comp, reverso, parar)
+        res = _rolagem(lat0, lon0, rumo, True, 8.0, 120.0, comp, reverso, parar, no_mar=elev < 150)
         sit.update(res)
         st = read_state()
         if st["no_chao"]:
@@ -1138,13 +1225,17 @@ def build_server():
     def pousar(lat_cabeceira: float, lon_cabeceira: float, rumo_verdadeiro: float,
                elevacao_ft: float, comprimento_ft: float, velocidade_kt: float,
                mira_m: float = 300.0, rampa_graus: float = 3.0, reverso: bool = True,
-               arremeter_se_instavel: bool = True) -> dict:
+               arremeter_se_instavel: bool = True, pista_curta: bool = False) -> dict:
         """Pousa sozinho, corrigindo 4x por segundo: eixo, rampa, velocidade, arredondamento,
         reverso e freio. Chamar com o AP ligado, ate ~15 nm da pista, desvio menor que ~2 km e
         proa a menos de ~40 graus do rumo; abaixo da rampa ele segue nivelado ate cruza-la.
         Poe o simulador em 1x. Volta na hora: acompanhe com pousar_situacao. Trem e flaps sao
         por conta de quem chama. Se o AP cair uma vez, religa sozinho (abaixo de 500 ft,
-        arremete); desligar de novo devolve o comando ao piloto."""
+        arremete); desligar de novo devolve o comando ao piloto.
+        pista_curta: ignora mira_m e usa a tabela do comandante, 5 m a mais por grau de rampa
+        (1 grau = 10 m, 2 = 15, 3 = 20, 4 = 25, 5 = 30)."""
+        if pista_curta:
+            mira_m = max(10.0, 5 * (rampa_graus - 1) + 10)
         if pouso["thread"] is not None and pouso["thread"].is_alive():
             return {"erro": "ja existe um pouso em andamento", **pouso["sit"]}
         if solo["thread"] is not None and solo["thread"].is_alive():
@@ -1160,7 +1251,7 @@ def build_server():
         _parar_rota()
         fs.process(writes=[_w(0x0C1A, "<H", 256)])
         pouso["parar"] = threading.Event()
-        pouso["sit"] = sit = {"fase": "aguardando rampa"}
+        pouso["sit"] = sit = {"fase": "aguardando rampa", "mira_m": round(mira_m)}
 
         def alvo():
             try:
@@ -1336,6 +1427,164 @@ def build_server():
             sit["fase"] = "CANCELADO"
         elif sit["fase"] != "ABORTADO":
             sit["fase"] = "ALINHADO" if abs(cross) < 4 and abs(herr) < 3 else "PAROU DESALINHADO"
+
+    def _avioes_no_chao():
+        """Trafego do simulador no chao, tabela de TCAS do FSUIPC (0xE080, 40 bytes por aviao):
+        [(nome, lat, lon)]. id 0 e aviao que ja sumiu, com os dados velhos ainda na tabela."""
+        b = fs.process(reads=[(0xE080, 960)])[0]
+        r = []
+        for i in range(0, 960, 40):
+            ident, la, lo = struct.unpack("<Iff", b[i:i + 12])
+            if ident and (la or lo):
+                r.append((b[i + 22:i + 37].split(b"\0")[0].decode("latin1"), la, lo))
+        return r
+
+    def _loop_taxi_rota(pontos, vel, parar, sit):
+        """Segue a linha das taxiways olhando um pouco a frente (perseguicao), freia antes das
+        curvas e para no ultimo ponto. Pontos em (nome, lat, lon); o primeiro trecho sai de onde
+        o aviao esta."""
+        st = read_state()
+        la0, lo0 = st["posicao"]["lat"], st["posicao"]["lon"]
+        cl = math.cos(math.radians(la0))
+
+        def xy(la, lo):
+            return (lo - lo0) * 60 * 1852 * cl, (la - la0) * 60 * 1852
+        P = [(0.0, 0.0)] + [xy(la, lo) for _, la, lo in pontos]
+        nomes = ["saida"] + [n for n, _, _ in pontos]
+        comp = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(P, P[1:])]
+        rumos = [math.degrees(math.atan2(b[0] - a[0], b[1] - a[1])) for a, b in zip(P, P[1:])]
+        acum = [0.0]
+        for c in comp:
+            acum.append(acum[-1] + c)
+        i, man, pior, ant, acel = 0, 0.2, 0.0, None, 0.0
+        livre, olhou, passou = 1e9, 0.0, time.time()       # metros livres ate o aviao da frente
+
+        def na_linha(m):
+            k = 0
+            while k < len(comp) - 1 and m > acum[k + 1]:
+                k += 1
+            r = math.radians(rumos[k])
+            return P[k][0] + (m - acum[k]) * math.sin(r), P[k][1] + (m - acum[k]) * math.cos(r)
+        fs.process(writes=[_w(0x07BC, "<I", 0), _w(0x0BC8, "<H", 0), _w(0x0BD0, "<I", 0)])
+        t0 = time.time()
+        while time.time() - t0 < 1200:
+            st = _ler_solo(parar)
+            if st is None:
+                break
+            gs, proa = st["gs_kt"], st["proa_verdadeira"]
+            x, y = xy(st["posicao"]["lat"], st["posicao"]["lon"])
+
+            def no_trecho(k):
+                ux, uy = math.sin(math.radians(rumos[k])), math.cos(math.radians(rumos[k]))
+                dx, dy = x - P[k][0], y - P[k][1]
+                return dx * ux + dy * uy, dx * uy - dy * ux
+            ao, lado = no_trecho(i)
+            # troca de trecho quando ja esta mais perto do proximo (ou passou do fim deste)
+            while i < len(comp) - 1:
+                ao2, lado2 = no_trecho(i + 1)
+                if ao >= comp[i] or (ao2 > 0 and abs(lado2) < abs(lado)):
+                    i, ao, lado = i + 1, ao2, lado2
+                else:
+                    break
+            pior = max(pior, abs(lado))
+            feito = acum[i] + _clamp(ao, 0, comp[i])
+            falta = acum[-1] - acum[i] - ao
+            sit.update(fase="taxiando", indo_pra=nomes[i + 1], falta_m=round(falta), desvio_m=round(lado, 1),
+                       pior_desvio_m=round(pior, 1), gs_kt=gs)
+            if not st["no_chao"]:
+                sit.update(fase="ABORTADO", motivo="saiu do chao")
+                break
+            if abs(lado) > 25:
+                sit.update(fase="ABORTADO", motivo="longe demais da taxiway")
+                break
+            if falta < 1.5:
+                sit["fase"] = "CHEGOU"
+                break
+            # aviao na frente, na nossa linha: para uns 70 m atras e espera ele sair (Recife, 28/12/2026:
+            # o comandante pausou quando o American Pacific 195 estava 85 m a frente e a ponte nao via)
+            agora = time.time()
+            if agora - olhou >= 1:
+                olhou, livre, quem = agora, 1e9, None
+                for nome, la, lo in _avioes_no_chao():
+                    ax, ay = xy(la, lo)
+                    if math.hypot(ax - x, ay - y) > 220:
+                        continue
+                    for m in range(15, 200, 10):
+                        if feito + m > acum[-1] + 60:
+                            break
+                        lx, ly = na_linha(feito + m)
+                        if math.hypot(ax - lx, ay - ly) < 25 and m < livre:
+                            livre, quem = m, nome
+                sit.pop("esperando", None)
+                if quem is not None:
+                    sit["esperando"] = "%s, %d m a frente" % (quem, livre)
+            if livre < 90:
+                t0 += agora - passou           # esperar o outro nao gasta o prazo do taxi
+            passou = agora
+            # mira: um ponto da linha um pouco a frente
+            v = gs * 0.5144
+            olha, fechada = _clamp(11 + 1.6 * v, 12, 30), False
+            for j in range(max(0, i - 1), min(i + 2, len(comp) - 1)):
+                volta = abs((rumos[j + 1] - rumos[j] + 540) % 360 - 180)
+                if volta > 100 and -25 < acum[j + 1] - feito < 60:
+                    # curva que volta pra tras: vira antes do vertice, senao abre toda (Recife, L com a M: 16 m)
+                    olha, fechada = _clamp(22 + (volta - 100) * 1.4, 22, 60), True
+            alvo_m, k = min(feito + olha, acum[-1] + 5), i
+            while k < len(comp) - 1 and alvo_m > acum[k + 1]:
+                k += 1
+            u = alvo_m - acum[k]
+            tx = P[k][0] + u * math.sin(math.radians(rumos[k]))
+            ty = P[k][1] + u * math.cos(math.radians(rumos[k]))
+            dist = max(5.0, math.hypot(tx - x, ty - y))
+            erro = (math.degrees(math.atan2(tx - x, ty - y)) - proa + 540) % 360 - 180
+            quer = math.degrees(2 * max(v, 1.5) * math.sin(math.radians(_clamp(erro, -90, 90))) / dist)
+            agora, giro = time.time(), 0.0
+            if ant and agora > ant[0]:
+                giro = ((proa - ant[1] + 540) % 360 - 180) / (agora - ant[0])
+                acel += 0.2 * ((gs - ant[2]) / (agora - ant[0]) - acel)      # nos por segundo
+            ant = (agora, proa, gs)
+            pode = max(3.0, 1.55 * gs) if gs < 25 else 38 + (gs - 25) * 1.4     # graus/s com leme todo
+            esforco = (quer + 0.5 * (quer - giro)) / pode
+            leme = _clamp(esforco)
+            # velocidade: a da reta, a da proxima curva e a da parada
+            alvo_v = vel
+            for j in range(i, len(comp) - 1):
+                a_curva = acum[j + 1] - acum[i] - ao
+                curva = abs((rumos[j + 1] - rumos[j] + 540) % 360 - 180)
+                vc = vel if curva < 15 else (12 if curva < 35 else 7 if curva < 100 else 4)
+                alvo_v = min(alvo_v, math.sqrt((vc * 0.5144) ** 2 + 2 * 0.35 * max(0.0, a_curva - 22)) / 0.5144)
+            if abs(erro) > 25:
+                alvo_v = min(alvo_v, 7 if abs(erro) < 60 else 4)
+            if fechada and abs(erro) > 6:
+                alvo_v = min(alvo_v, 4)
+            alvo_v = min(alvo_v, max(2.5, math.sqrt(2 * 0.3 * max(0.0, falta)) / 0.5144))
+            if livre < 200:
+                alvo_v = min(alvo_v, math.sqrt(2 * 0.35 * max(0.0, livre - 70)) / 0.5144)
+            # o motor demora uns segundos pra obedecer (Ottawa: 13 nos na curva e 10 m a mais na
+            # parada): a manete olha a velocidade que o aviao VAI ter, e o freio cuida do excesso
+            err_v = alvo_v - (gs + _clamp(2.0 * acel, -4, 4))
+            man = _clamp(man + _clamp(err_v, -4, 2) * 0.004, 0, 0.4)
+            if err_v < -0.5:
+                man = min(man, _clamp(0.12 + err_v * 0.03, 0, 0.12))
+            f = _clamp((gs - alvo_v - 0.7) * 0.08, 0, 0.5)
+            if alvo_v < 2:                     # parado atras de alguem: segura no freio
+                man, f = 0.0, max(f, 0.3)
+            # curva fechada: o leme sozinho abre demais, o freio de dentro ajuda (como no taxiar)
+            lado_f = _clamp((abs(esforco) - 0.8) * 0.5, 0, 0.35) if 2.5 < gs < 12 else 0.0
+            fs.process(writes=_manete(man) + _freios(max(f, lado_f if esforco < 0 else 0),
+                                                     max(f, lado_f if esforco > 0 else 0)) + [_leme(leme)])
+            time.sleep(0.1)
+        else:
+            sit.update(fase="ABORTADO", motivo="demorou demais")
+        fs.process(writes=_manete(0) + [_leme(0)] + _freios(0.4, 0.4))
+        t1 = time.time()
+        while time.time() - t1 < 15 and read_state()["gs_kt"] > 0.3:
+            time.sleep(0.2)
+        fs.process(writes=[_w(0x0BC8, "<H", 32767)] + _freios(0, 0))
+        st = read_state()
+        sit.update(gs_kt=st["gs_kt"], proa_verdadeira=st["proa_verdadeira"], freio_estacionamento=True)
+        if parar.is_set():
+            sit["fase"] = "CANCELADO"
 
     def _abortar_decolagem(st, sit, motivo):
         sit.update(fase="ABORTADA", motivo=motivo)
@@ -1516,6 +1765,30 @@ def build_server():
                              _clamp(folga_volta_m, 0, 12), _clamp(velocidade_kt, 8, 30))
 
     @mcp.tool()
+    def taxiar_rota(pontos: str, velocidade_kt: float = 15) -> dict:
+        """Taxia por uma linha de pontos (taxiways do t5.csv do MakeRunways), freia nas curvas,
+        para no ultimo e puxa o freio. pontos: 'D 45.320362 -75.673607; A 45.321293 -75.671509'.
+        O primeiro trecho vai reto de onde o aviao esta. Nao ve outros avioes: confira o radar
+        antes. Volta na hora: acompanhe com solo_situacao; solo_cancelar para."""
+        lista = _ler_pontos(pontos)
+        if isinstance(lista, dict):
+            return lista
+        st = read_state()
+        if not st["no_chao"]:
+            return {"erro": "o aviao nao esta no chao"}
+        if st["gs_kt"] > 35:
+            return {"erro": "rapido demais pra taxiar (%d kt)" % st["gs_kt"]}
+        cl = math.cos(math.radians(st["posicao"]["lat"]))
+        dy = (lista[0][1] - st["posicao"]["lat"]) * 60 * 1852
+        dx = (lista[0][2] - st["posicao"]["lon"]) * 60 * 1852 * cl
+        if math.hypot(dx, dy) > 4000:
+            return {"erro": "o primeiro ponto esta a %d m" % math.hypot(dx, dy)}
+        torto = abs((math.degrees(math.atan2(dx, dy)) - st["proa_verdadeira"] + 540) % 360 - 180)
+        if math.hypot(dx, dy) > 15 and torto > 100:
+            return {"erro": "o primeiro ponto esta atras do aviao"}
+        return _iniciar_solo(_loop_taxi_rota, lista, _clamp(velocidade_kt, 5, 25))
+
+    @mcp.tool()
     def decolar(lat_cabeceira: float, lon_cabeceira: float, rumo_verdadeiro: float, comprimento_ft: float,
                 altitude_ft: float, proa_mag: float | None = None, velocidade_rotacao_kt: float = 120,
                 velocidade_kt: float = 250, vs_fpm: int = 2000, flaps: float = 0.33) -> dict:
@@ -1555,6 +1828,69 @@ def build_server():
         solo["parar"].set()
         time.sleep(0.6)
         return dict(solo["sit"])
+
+    @mcp.tool()
+    def salvar_voo(nome: str) -> dict:
+        """Salva o voo no FS2004 (posicao, combustivel, radios) na pasta Flight Simulator Files, como o
+        menu Voos > Salvar. nome: so letras, numeros, espaco, hifen ou sublinhado. Voo com o mesmo
+        nome e substituido. Pra carregar: menu Voos > Selecionar um voo."""
+        nome = nome.strip()
+        if nome.lower().endswith(".flt"):
+            nome = nome[:-4]
+        if not nome or len(nome) > 60 or not all(c.isascii() and (c.isalnum() or c in " -_") for c in nome):
+            return {"erro": "nome so com letras sem acento, numeros, espaco, - e _ (ate 60)"}
+        # primeiro o nome em 0x3F04; escrever 1 em 0x3F00 e que dispara a gravacao (0 carregaria)
+        fs.process(writes=[(0x3F04, (nome + ".FLT").encode("ascii") + b"\0")])
+        time.sleep(0.3)
+        fs.process(writes=[_w(0x3F00, "<H", 1)])
+        return {"pedido": "salvar", "arquivo": nome + ".FLT", "confira": "a pasta Flight Simulator Files"}
+
+    @mcp.tool()
+    def ir_pra_pista(lat_cabeceira: float, lon_cabeceira: float, rumo_verdadeiro: float,
+                     elevacao_ft: float, m_da_cabeceira: float = 100) -> dict:
+        """Leva o aviao parado pra outra pista, em qualquer lugar do mundo (pra testes): alinhado no
+        eixo, no chao, freio puxado. So funciona parado no chao. Nao conta como voo."""
+        st = read_state()
+        if not st["no_chao"] or st["gs_kt"] > 1:
+            return {"erro": "so com o aviao parado no chao"}
+        if any(d["thread"] is not None and d["thread"].is_alive() for d in (solo, pouso)):
+            return {"erro": "manobra em andamento"}
+        if abs(lat_cabeceira) > 89 or abs(lon_cabeceira) > 180:
+            return {"erro": "coordenada impossivel"}
+        r = math.radians(rumo_verdadeiro)
+        lat = lat_cabeceira + m_da_cabeceira * math.cos(r) / 1852 / 60
+        lon = lon_cabeceira + m_da_cabeceira * math.sin(r) / 1852 / 60 / math.cos(math.radians(lat_cabeceira))
+
+        def poe(alt_m):
+            fs.process(writes=[
+                _w(0x0560, "<q", int(lat * 10001750 / 90 * 2**32)), _w(0x0568, "<q", int(lon / 360 * 2**64)),
+                _w(0x0570, "<q", int(alt_m * 2**32)), _w(0x0578, "<i", 0), _w(0x057C, "<i", 0),
+                _w(0x0580, "<I", int((rumo_verdadeiro % 360) / 360 * 2**32) % 2**32)])
+        fs.process(writes=[_w(0x05DC, "<H", 1), _w(0x0BC8, "<H", 32767)] + _manete(0))      # modo slew
+        try:
+            time.sleep(0.5)
+            poe(elevacao_ft / M2FT + 15)
+            t0 = time.time()
+            time.sleep(4)
+            while time.time() - t0 < 40:            # o cenario novo recarrega
+                try:
+                    if not read_state()["pausado"]:
+                        break
+                except RuntimeError:
+                    pass
+                time.sleep(1)
+            time.sleep(2)
+            chao = struct.unpack("<i", fs.process(reads=[(0x0020, 4)])[0])[0] / 256
+            poe(chao + 1.4)
+            time.sleep(0.5)
+        finally:
+            fs.process(writes=[_w(0x05DC, "<H", 0), _w(0x0BC8, "<H", 32767)])
+        time.sleep(2)
+        st = read_state()
+        ao, lado, torto = _na_pista(st, lat_cabeceira, lon_cabeceira, rumo_verdadeiro)
+        return {"m_da_cabeceira": round(ao), "desvio_m": round(lado, 1), "erro_proa": round(torto, 1),
+                "no_chao": st["no_chao"], "altitude_ft": st["altitude_ft"], "elevacao_no_arquivo_ft": elevacao_ft,
+                "crash": st["crash"]}
 
     @mcp.tool()
     def ler_offset(offset: str, tipo: str = "I", tamanho: int | None = None):

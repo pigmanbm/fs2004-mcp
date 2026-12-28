@@ -37,8 +37,21 @@ Este projeto é o campo de provas da ponte. A cada perna aparece uma situação 
 | 19 | Porto Velho (SBPV) → Manaus (SBEG) | 307 m | 0,9 m | 1.536 m |
 | 20 | Manaus (SBEG) → Boa Vista (SBBV) | 327 m | 0,8 m | 1.506 m |
 | 21 | Boa Vista (SBBV) → Caracas (SVMI) | 302 m | 0,2 m | 2.332 m |
+| 22 | Caracas (SVMI) → Bogotá (SKBO) | 337 m | 0,5 m | 2.396 m |
+| 23 | Bogotá (SKBO) → Quito (SEQU) | 333 m | 0,7 m | 1.734 m |
+| 24 | Quito (SEQU) → Panamá (MPTO) | 333 m | 0,8 m | 1.822 m |
+| 25 | Panamá (MPTO) → San José (MROC) | 312 m | 0,8 m | 1.781 m |
+| 26 | San José (MROC) → Manágua (MNMG) | 347 m | 0,5 m | 1.228 m |
+| 27 | Manágua (MNMG) → Tegucigalpa (MHTG) | 15 m antes | 0,5 m | 1.202 m |
+| 28 | Tegucigalpa (MHTG) → San Salvador (MSSS) | 2 m | 0,1 m | 1.347 m |
+| 29 | San Salvador (MSSS) → Guatemala (MGGT) | 314 m | 0,5 m | 1.713 m |
+| 30 | Guatemala (MGGT) → Cidade de Belize (MZBZ) | 811 m | 0,1 m | 650 m |
+| 31 | Belize (MZBZ) → Cidade do México (MMMX) | 309 m | 1,0 m | 2.941 m |
+| 32 | Cidade do México (MMMX) → Nova Orleans (KMSY) | 767 m | 0,4 m | 1.804 m |
+| 33 | Nova Orleans (KMSY) → Washington (KDCA) | 513 m | 0,5 m | 764 m |
+| 34 | Washington (KDCA) → Ottawa (CYOW) | 343 m | 0,4 m | não anotado |
 
-**Faltam na América do Sul:** Bogotá e Quito na ida; Guianas e os outros estados na volta.
+**Fechado até aqui:** capitais da América do Sul previstas na ida, América Central e América do Norte continental. Ficam para a volta as Guianas, os outros estados do Brasil e as ilhas.
 
 Todas com o Learjet 45, com pouso automático e reverso. O toque é medido a partir da cabeceira.
 
@@ -225,7 +238,7 @@ O comandante perguntou do transponder. Estava em 1200, o código dos Estados Uni
 
 ### Combustível: a regra é do comandante
 
-Gasto da perna mais 10%, e só se reabastece quando o tanque não cobre. A conta de 0,45 galão por milha ignorava subida e vento. Com as pernas voadas, virou 35 galões fixos mais 0,37 por milha de ar.
+Gasto da perna mais 10%, e desde a perna 27 mais 100 galões, pra nunca pousar com menos de 100. Só se reabastece quando o tanque não cobre. A conta de 0,45 galão por milha ignorava subida e vento. Com as pernas voadas, virou 35 galões fixos mais 0,37 por milha de ar.
 
 | | Previsto | Gasto |
 |---|---|---|
@@ -259,6 +272,46 @@ Medidas pelo relógio do simulador.
 | Perna | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | Total |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Horas | 1,7 | 1,9 | 1,9 | 2,3 | 0,9 | 0,9 | 2,0 | 1,9 | 1,6 | 0,9 | 1,2 | 1,2 | 2,0 | 20,4 |
+
+### Perna 27: a roda na terra
+
+Pista curta com mira em 10 m e rampa de 4°: em Tegucigalpa o trem de trás tocou na terra uns 2 m antes do asfalto. O comandante viu; a ponte só sabia o número.
+
+**Ficou:** a tabela da pista curta ganhou 10 m em tudo (3° = 20 m, 4° = 25 m).
+
+### Perna 29: a arremetida
+
+Teste do comandante: 14 aberturas de spoiler na final e o piloto automático desligado a 344 ft. A ponte arremeteu, mas o nariz foi a 25° e a velocidade caiu a 116 nós. Ele avisou do estol.
+
+**Ficou:** a arremetida foi refeita, com a velocidade mandando no nariz. Isso só foi testado na bancada.
+
+### Perna 34: sair da pista
+
+Parar em cima da pista e taxiar por ela "na vida real já teria dado merda", palavras do comandante. A `taxiar_rota` segue as taxiways do `t5.csv`, freia nas curvas e para no ponto de espera.
+
+Nas curvas que voltam para trás ela abria 16 m, como uma carreta. Passou a virar antes do vértice: caiu para 7 a 10 m.
+
+### 28/12/2026: quatro voltas Recife x Campina Grande
+
+**Reverso.** Pousos na 18 do Recife, um sim, outro não. Medido do toque até parar:
+
+| Pouso | Reverso | Toque | Correu |
+|---|---|---|---|
+| 1 | não | 503 m | 1.202 m |
+| 2 | sim | 493 m | 918 m |
+| 3 | não | 592 m | 1.175 m |
+| 4 | sim | 511 m | 898 m |
+| 5 | sim | 432 m | 909 m |
+
+Nos quatro primeiros, a média foi de 1.189 m sem e 908 m com: 24% a menos.
+
+**Flutuação ao nível do mar.** Belize e Nova Orleans tocaram perto de 800 m, com mira em 300. A altitude-alvo do piloto automático não aceita número negativo, então ele frouxa a descida quando o nível do mar chega perto. A primeira correção piorou (pouso 3). Aí entrou um gravador: altura, razão, nariz e profundor até o toque. Ele mostrou as duas causas, o piloto automático a 524 pés/min em vez de 700 e o nariz subindo demais.
+
+**Ficou:** em pista abaixo de 150 ft, a ponte assume o profundor a 120 ft, segura a rampa e arredonda pouco. No pouso 5 tocou a 432 m, a 207 pés/min. Foi testado uma vez, numa pista só.
+
+**Avião na frente.** No táxi, o comandante pausou o simulador: o American Pacific 195 estava 85 m à frente e a ponte não via. Agora a `taxiar_rota` lê o tráfego no chão, para uns 70 m atrás e espera. Isso só foi testado na bancada.
+
+**A pausa que não houve.** O FS2004 se diz pausado por meio segundo quando recarrega o cenário. A ponte leu bem nessa hora, o Claude ficou esperando e passou do ponto de descida. Agora só vale se durar 3 segundos.
 
 ## Mais para a frente
 

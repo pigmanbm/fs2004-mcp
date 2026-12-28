@@ -53,7 +53,12 @@ K = 0.5144
 
 
 class Sim:
-    def __init__(s, lat, lon, hdg, alt, ias, var, solo, vento=(0, 0), painel_mach=False, rajada=0):
+    def __init__(s, lat, lon, hdg, alt, ias, var, solo, vento=(0, 0), painel_mach=False, rajada=0, solta=-0.8, forca=0.6):
+        # arfagem so entra na conta com a trava de altitude solta: 'solta' = graus/s que o nariz cai
+        # sozinho (medido perto do Recife, 28/12/2026), 'forca' = profundor mais ou menos eficaz
+        # forca 0.6: profundor do Lear medido no gravador do pouso 4 de 28/12/2026
+        s.solta, s.forca, s.arf, s.giro_arf, s.prof, s.vs_toque, s.arf_max = solta, forca, 3.2, 0.0, 0.0, 0.0, 0.0
+        s.arf_solta, s.vs_solta = 3.2, 0.0
         s.lat, s.lon, s.hdg, s.alt, s.ias, s.var, s.gr = lat, lon, hdg, alt, ias, var, solo
         s.vento, s.painel_mach, s.rajada = vento, painel_mach, rajada
         s.bank = s.vs = s.t = s.rud = s.brk = s.gs = 0.0
@@ -84,7 +89,18 @@ class Sim:
             tv = a["vv"] if a["m"] and a["a"] else s.vs
             if a["m"] and a["a"] and abs(s.alt - a["av"]) < abs(s.vs) / 60 * 3:
                 tv = (a["av"] - s.alt) * 20
-            s.vs += max(-250 * dt, min(250 * dt, tv - s.vs))
+            if a["m"] and a["a"] and a["av"] < 1 and s.vs < 0:   # captura do nivel do mar (Recife: -524 a 92 ft)
+                tv = max(tv, -s.alt * 5.7)
+            if a["m"] and not a["a"]:              # trava solta: quem manda e o profundor
+                q = (s.ias / 120) ** 2
+                s.giro_arf += (q * s.prof * s.forca * 14 + s.solta * 1.4 - s.giro_arf * 1.4) * dt
+                s.arf += s.giro_arf * dt
+                s.arf_max = max(s.arf_max, s.arf)
+                tv = s.vs_solta + (s.arf - s.arf_solta) * s.ias * 101.27 * math.pi / 180
+                s.vs += (tv + 8 * max(0, 15 - (s.alt - s.gr - 4)) - s.vs) * min(1, dt / 1.5)   # efeito solo
+            else:
+                s.arf_solta, s.vs_solta, s.giro_arf = s.arf, s.vs, 0.0
+                s.vs += max(-250 * dt, min(250 * dt, tv - s.vs))
             s.alt += s.vs / 60 * dt
             if a["s"]:
                 s.ias += max(-1.2 * dt, min(1.2 * dt, a["sv"] - s.ias))
@@ -123,6 +139,7 @@ class Sim:
             elif off == 0x07DC: a["s"] = struct.unpack("<I", b)[0]
             elif off == 0x088C: s.thr = struct.unpack("<h", b)[0] / 16384
             elif off == 0x0BBA: s.rud = struct.unpack("<h", b)[0] / 16383
+            elif off == 0x0BB2: s.prof = struct.unpack("<h", b)[0] / 16383
             elif off == 0x0BC4: s.brk = struct.unpack("<h", b)[0] / 16383
             elif off == 0x0BD0: s.spo = struct.unpack("<I", b)[0]
         v = {
@@ -131,7 +148,7 @@ class Sim:
             0x02A0: ("<h", s.var * 65536 / 360), 0x02B4: ("<i", s.gs / M.MS2KT * 65536),
             0x02BC: ("<i", s.ias * 128), 0x02B8: ("<i", s.ias * 128),
             0x02C8: ("<i", s.vs / 60 / M2 * 256), 0x0020: ("<i", s.gr / M2 * 256),
-            0x0366: ("<H", s.on), 0x057C: ("<i", -s.bank / 360 * 2**32),
+            0x0578: ("<i", -s.arf / 360 * 2**32), 0x0366: ("<H", s.on), 0x057C: ("<i", -s.bank / 360 * 2**32),
             0x07BC: ("<I", a["m"]), 0x07C8: ("<I", a["h"]), 0x07D0: ("<I", a["a"]),
             0x07DC: ("<I", a["s"]), 0x07CC: ("<H", a["hv"] / 360 * 65536 % 65536),
             0x07D4: ("<I", max(0, a["av"]) / M2 * 65536), 0x07E2: ("<H", a["sv"]),
@@ -144,12 +161,13 @@ class Sim:
 M.build_server()
 M.PISTAS = M.Pistas()                # memoria so desta rodada, nada em disco
 PISTA = (-7.265803, -35.901291, 125.0, 1646.0, 5246)   # Campina Grande 15
+RECIFE = (-8.115545, -34.927231, 161.5, 33.0, 9823)      # Recife 18, 33 ft: o AP flutua
 VAR = -22.2
 
 
 def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=130, cai=(), chao_real=None, antes=None, spo=None, aviso=None,
-          comp=None, toque=None, lembra=False, **k):
-    lat0, lon0, rumo, elev, comp0 = PISTA
+          comp=None, toque=None, lembra=False, pista=None, vs_toque=None, **k):
+    lat0, lon0, rumo, elev, comp0 = pista or PISTA
     comp = comp or comp0
     if not lembra:
         M.PISTAS.l = []
@@ -188,21 +206,30 @@ def corre(nome, espera, lateral_m=0, dist_nm=12, proa=0, alt=5000, ias=150, v=13
         if q["fase"] in ("PAROU", "ARREMETIDA", "ERRO", "CANCELADO", "crash"):
             break
     if q.get("fase") == "ARREMETIDA":
-        a0 = s.alt
+        a0, baixa, t = s.alt, s.ias, relogio.time()
+        while relogio.time() - t < 20 and q.get("subida") == "ganhando velocidade":
+            relogio.sleep(0.005)
+            baixa = min(baixa, s.ias)
+            q = T["pousar_situacao"]()
+        relogio.sleep(0.05)                # a linha de execucao do pouso termina antes do proximo teste
         for _ in range(1500):
             s.step(0.02)
-        q["subiu_ft"] = round(s.alt - a0)
+        q["subiu_ft"], q["menor_ias"] = round(s.alt - a0), round(baixa)
     ok = q.get("fase") == espera
     if espera == "PAROU" and ok:
         ok = q["sobra_de_pista_m"] > 0 and q["toque_apos_cabeceira_m"] > 0 and abs(q["maior_desvio_m"]) < 20
     if espera == "ARREMETIDA" and ok:
-        ok = q["subiu_ft"] > 300
+        ok = q["subiu_ft"] > 300 and q["menor_ias"] > v - 12 and "pronta" in q["subida"]
     if toque:
         ok = ok and toque[0] <= q["toque_apos_cabeceira_m"] <= toque[1]
     if aviso:
         ok = ok and aviso in q
+    if vs_toque:                           # nem flutuar, nem bater, nem levantar demais o nariz
+        q["vs_no_toque"], q["arfagem_max"] = round(s.vs_toque), round(s.arf_max, 1)
+        ok = ok and vs_toque[0] <= s.vs_toque <= vs_toque[1] and s.arf_max < 9
     campos = ("fase", "motivo", "aviso_spoiler", "quedas_do_ap", "toque_apos_cabeceira_m", "maior_desvio_m",
-              "sobra_de_pista_m", "subiu_ft")
+              "sobra_de_pista_m", "subiu_ft", "menor_ias", "subida", "religou_na_subida",
+              "vs_no_toque", "arfagem_max")
     print("OK   " if ok else "FALHA", nome, {c: q[c] for c in campos if c in q})
     return ok
 
@@ -223,7 +250,8 @@ class SimSolo:
     PISTA = (-25.399315, -49.234463, 158.48, 3056.0, 4704)   # Curitiba Bacacheri 18
     VAR = -15.8
 
-    def __init__(s, along, cross, proa, motor2=1.0, tomba=-6.0, spoiler=0, resposta=1.0, trim_ail=0.0, empuxo=1.0):
+    def __init__(s, along, cross, proa, motor2=1.0, tomba=-6.0, spoiler=0, resposta=1.0, trim_ail=0.0, empuxo=1.0, atraso=1.5):
+        s.atraso = atraso         # segundos que o motor leva pra obedecer
         s.resposta = resposta     # 1 = Lear medido; mais ou menos = outro aviao
         lat0, lon0, rumo, elev, _ = s.PISTA
         r = math.radians(rumo)
@@ -234,6 +262,7 @@ class SimSolo:
         s.hdg, s.alt, s.gr = rumo + proa, elev + 4, elev
         s.v = s.vs = s.t = s.pitch = s.taxa = s.bank = s.giro = 0.0
         s.leme_real = s.potencia = 0.0
+        s.outro, s.perto = None, 1e9
         s.motor2, s.tomba, s.empuxo = motor2, tomba, empuxo
         s.o = {"thr": 0, "leme": 0, "prof": 0, "ail": 0, "be": 0, "bd": 0, "park": 1, "spo": spoiler,
                "flap": 0, "trem": 16383, "ap": 0, "hdg": 0, "alt": 0, "vs": 0, "spd": 0, "hh": 0, "ah": 0, "sh": 0, "ta": trim_ail, "tl": 0.0}
@@ -243,7 +272,7 @@ class SimSolo:
     def step(s, dt):
         o = s.o
         s.t += dt
-        s.potencia += (o["thr"] - s.potencia) * min(1, dt / 1.5)
+        s.potencia += (o["thr"] - s.potencia) * min(1, dt / s.atraso)
         s.leme_real += (o["leme"] - s.leme_real) * min(1, dt / 0.35)
         kt = s.v / K
         ias = kt * (1 - s.alt * 1.45e-5)
@@ -319,8 +348,19 @@ class SimSolo:
              0x034E: ("<H", 0x2000), 0x0350: ("<H", 0x1000)}
         for off, (n, f, d) in nomes.items():
             v[off] = (f, max(0, o[n] * d) if f not in ("<h", "<d") else o[n] * d)
-        return [struct.pack(v[of][0], v[of][1] if v[of][0] == "<d" else int(v[of][1])) if of in v else bytes(n)
+        return [s.tcas() if of == 0xE080 else
+                struct.pack(v[of][0], v[of][1] if v[of][0] == "<d" else int(v[of][1])) if of in v else bytes(n)
                 for of, n in reads]
+
+    def tcas(s):
+        """Um aviao do simulador na frente: outro(t) da (id, lat, lon)."""
+        b = bytearray(960)
+        if s.outro:
+            ident, la, lo = s.outro(s.t)
+            struct.pack_into("<Ifff", b, 0, ident, la, lo, 37)
+            b[22:29] = b"Trafego"
+            s.perto = min(s.perto, math.hypot((la - s.lat) * 111120, (lo - s.lon) * 111120 * math.cos(math.radians(la))) if ident else 1e9)
+        return bytes(b)
 
 
 LA_PAZ = (-16.513918, -68.1735, 271.89, 13310.0, 13116)
@@ -358,6 +398,57 @@ def corre_solo(nome, espera, quem, along=0, cross=0, proa=0, mais=None, pista=No
     campos = ("erro", "fase", "motivo", "desvio_m", "erro_proa", "pior_desvio_m", "pista_pela_frente_m",
               "saiu_do_chao_kt", "pista_que_sobrou_m", "arfagem_max", "inclinacao_max")
     print("OK   " if ok else "FALHA", nome, {c: q[c] for c in campos if c in q})
+    return ok
+
+
+OTTAWA = (45.310772, -75.654877, 306.05, 374, 9988)             # CYOW 32, com as taxiways do t5.csv
+
+
+def corre_taxiway(nome, espera, pontos, desvio_max, along=0, cross=0, proa=0, kt=0, vel=15, pista=None, outro=None, **k):
+    """Taxi pela linha das taxiways: mede de fora o quanto o aviao se afasta da linha."""
+    SimSolo.PISTA = pista or OTTAWA
+    s = SimSolo(along, cross, proa, **k)
+    s.v, s.outro = kt * K, outro
+    M.fs = s
+    principal = threading.current_thread()
+    cl = math.cos(math.radians(s.lat))
+    lat0, lon0 = s.lat, s.lon
+
+    def xy(la, lo):
+        return (lo - lon0) * 60 * 1852 * cl, (la - lat0) * 60 * 1852
+    L = [(0, 0)] + [xy(*map(float, p.split()[1:])) for p in pontos.split(";")]
+    pior, curva = [0.0], [0.0]
+
+    def dorme(d):
+        if threading.current_thread() is principal:
+            relogio.sleep(0.01)
+            return
+        for _ in range(max(1, int((d + 0.02) / 0.02))):
+            s.step(0.02)
+        x, y = xy(s.lat, s.lon)
+        perto = 1e9
+        for (ax, ay), (bx, by) in zip(L, L[1:]):
+            c2 = (bx - ax) ** 2 + (by - ay) ** 2 or 1
+            u = max(0, min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / c2))
+            perto = min(perto, math.hypot(x - ax - u * (bx - ax), y - ay - u * (by - ay)))
+        pior[0] = max(pior[0], perto)
+        if abs(s.giro) > 6:
+            curva[0] = max(curva[0], s.v / K)
+    M.time = types.SimpleNamespace(time=lambda: s.t, sleep=dorme)
+    q = T["taxiar_rota"](pontos, velocidade_kt=vel)
+    t = relogio.time()
+    while relogio.time() - t < 60 and "erro" not in q:
+        relogio.sleep(0.02)
+        q = T["solo_situacao"]()
+        if q["fase"] in ("CHEGOU", "ABORTADO", "ERRO", "CANCELADO") and not M_viva():
+            break
+    x, y = xy(s.lat, s.lon)
+    fim = math.hypot(x - L[-1][0], y - L[-1][1])
+    ok = q.get("fase") == espera or (espera == "erro" and "erro" in q)
+    if espera == "CHEGOU" and ok:
+        ok = s.perto > 45 and pior[0] <= desvio_max and fim < 3 and curva[0] < 11 and s.v < 0.2 and s.o["park"] > 0
+    print("OK   " if ok else "FALHA", nome, {"fase": q.get("fase", q.get("erro")), "longe_da_linha_m": round(pior[0], 1),
+                                             "parou_a_m": round(fim, 1), "perto_do_outro_m": round(min(s.perto, 9999)), "kt_na_curva": round(curva[0], 1), "tempo_s": round(s.t), "motivo": q.get("motivo")})
     return ok
 
 
@@ -538,14 +629,14 @@ def corre_tanques():
             s.local += d
     M.time = types.SimpleNamespace(time=lambda: s.t, sleep=dorme)
     c = T["combustivel"]
-    a, b = c(perna_nm=648), c(perna_nm=648, abastecer_ate_gal=400)
+    a, b = c(perna_nm=648), c(perna_nm=648, abastecer_ate_gal=410)
     cheio, demais = c(abastecer_ate_gal=897), c(abastecer_ate_gal=1000)
     s.on = 0
     voando = c(abastecer_ate_gal=400)
     s.on = 1
     rel = T["acertar_relogio"]("08:00")
-    ok = [a["total_gal"] == 122, a["da_pra_perna"] is False, b["total_gal"] == 400, b["da_pra_perna"] is True,
-          b["tanques_gal"]["esq"] == b["tanques_gal"]["dir"] == 200, cheio["total_gal"] == 897,
+    ok = [a["total_gal"] == 122, a["da_pra_perna"] is False, b["total_gal"] == 410, b["da_pra_perna"] is True, b["minimo_da_perna_gal"] == 402,
+          b["tanques_gal"]["esq"] == b["tanques_gal"]["dir"] == 205, cheio["total_gal"] == 897,
           "erro" in demais, "erro" in voando, (rel["local"], rel["utc"]) == ("08:00", "12:00"),
           14 < rel.get("recarregou_em_s", 0) < 20, M.read_state()["comandos"]["trem"] == "baixado"]
     real = [(548, 247, 0), (694, 278, 0), (648, 275, 0), (909, 339, 0), (327, 137, 0), (301, 135, 0), (748, 327, 25)]
@@ -576,6 +667,7 @@ if __name__ == "__main__":
         corre("torto demais perto da pista", "ARREMETIDA", lateral_m=400, dist_nm=1.6, alt=2250),
         corre("AP cai uma vez a 2000 ft: religa e pousa", "PAROU", cai=(3646,)),
         corre("AP cai uma vez a 300 ft: arremete", "ARREMETIDA", cai=(1946,)),
+        corre("AP cai na final e outra vez na arremetida, lento: religa (Guatemala)", "ARREMETIDA", cai=(1946, 1945)),
         corre("AP desligado duas vezes: devolve ao piloto", "CANCELADO", cai=(3646, 3400)),
         corre("pista 141 ft mais baixa que no arquivo (Cuiaba): toca longe e avisa", "PAROU",
               chao_real=1505, comp=9000),
@@ -589,10 +681,52 @@ if __name__ == "__main__":
               toque=(150, 520), aviso="aviso_spoiler"),
         corre("pista 60 ft mais alta que no arquivo: nao toca antes dela", "PAROU", chao_real=1706,
               comp=9000, toque=(50, 600)),
+        corre("nivel do mar (Recife): arredonda no profundor", "PAROU", pista=RECIFE, alt=3000, v=117,
+              toque=(250, 430), vs_toque=(-420, -60)),
+        corre("idem, profundor 50% mais forte", "PAROU", pista=RECIFE, alt=3000, v=117, forca=0.9,
+              toque=(250, 430), vs_toque=(-420, -60)),
+        corre("idem, profundor 40% mais fraco", "PAROU", pista=RECIFE, alt=3000, v=117, forca=0.4,
+              toque=(250, 430), vs_toque=(-420, -60)),
+        corre("idem, nariz que cai o dobro", "PAROU", pista=RECIFE, alt=3000, v=117, solta=-1.8,
+              toque=(250, 430), vs_toque=(-420, -60)),
+        corre("idem, nariz que sobe sozinho", "PAROU", pista=RECIFE, alt=3000, v=117, solta=0.8,
+              toque=(250, 430), vs_toque=(-420, -60)),
         corre_solo("taxi: do fim da pista ate a cabeceira", "ALINHADO", "taxiar", along=932, cross=0.5, proa=-4.5),
         corre_solo("taxi: ja virado pro lado da cabeceira", "ALINHADO", "taxiar", along=700, cross=-4, proa=175),
         corre_solo("taxi: na cabeceira, torto", "ALINHADO", "taxiar", along=30, cross=5, proa=-12),
         corre_solo("taxi: fora da pista, recusa", "erro", "taxiar", along=500, cross=60),
+        corre_taxiway("taxiway: para a 1.400 m da 32 de Ottawa e livra pela D", "CHEGOU", "R 45.320362 -75.673607; D 45.320667 -75.672920; A 45.321293 -75.671509",
+                      12, along=1400),
+        corre_taxiway("taxiway: idem, leme 50% mais forte", "CHEGOU", "R 45.320362 -75.673607; D 45.320667 -75.672920; A 45.321293 -75.671509",
+                      12, along=1400, resposta=1.5),
+        corre_taxiway("taxiway: motor que demora 4 s pra baixar (Ottawa: 13 nos na curva, passou 10 m)", "CHEGOU",
+                      "R 45.320362 -75.673607; D 45.320667 -75.672920; A 45.321293 -75.671509", 9, along=1247, vel=22, atraso=4.0),
+        corre_taxiway("taxiway: idem, com 40% mais empuxo", "CHEGOU",
+                      "R 45.320362 -75.673607; D 45.320667 -75.672920; A 45.321293 -75.671509", 9, along=1247, vel=22, atraso=4.0, empuxo=1.4),
+        corre_taxiway("taxiway: idem, leme 50% mais fraco", "CHEGOU", "R 45.320362 -75.673607; D 45.320667 -75.672920; A 45.321293 -75.671509",
+                      14, along=1400, resposta=0.5),
+        corre_taxiway("taxiway: da A ate o ponto de espera da 32", "CHEGOU",
+                      "A1 45.319366 -75.667824; A2 45.317730 -75.664688; E1 45.313519 -75.656479; E2 45.311756 -75.654724; "
+                      "ESPERA 45.311497 -75.654984",
+                      12, along=1740, cross=180, proa=180, vel=20),
+        corre_taxiway("taxiway: Recife, sai pela L e volta pela M (curva de 127 graus: abriu 16 m)", "CHEGOU",
+                      "L1 -8.133130 -34.921299; L2 -8.133557 -34.920647; L3 -8.134486 -34.919235; M1 -8.133613 -34.919537; M2 -8.131428 -34.920292",
+                      10, along=1697, pista=RECIFE),
+        corre_taxiway("taxiway: idem, leme 30% mais fraco", "CHEGOU",
+                      "L1 -8.133130 -34.921299; L2 -8.133557 -34.920647; L3 -8.134486 -34.919235; M1 -8.133613 -34.919537; M2 -8.131428 -34.920292",
+                      10, along=1697, pista=RECIFE, resposta=0.7),
+        corre_taxiway("taxiway: Recife, da espera entra e alinha na 18 (abriu 15 m)", "CHEGOU",
+                      "PISTA -8.115730 -34.927170; ALINHA -8.116655 -34.926856", 10, along=88, cross=-53, proa=140.5, vel=9, pista=RECIFE),
+        corre_taxiway("taxiway: aviao parado 300 m a frente na M, sai aos 90 s (American Pacific 195)", "CHEGOU",
+                      "M5 -8.116992 -34.925232; ESPERA -8.116149 -34.926525", 10, along=962, cross=-162, proa=180, pista=RECIFE,
+                      outro=lambda t: (1 if t < 90 else 0, -8.12080, -34.92393)),
+        corre_taxiway("taxiway: aviao mais devagar na frente", "CHEGOU",
+                      "M5 -8.116992 -34.925232; ESPERA -8.116149 -34.926525", 10, along=962, cross=-162, proa=180, vel=19, pista=RECIFE,
+                      outro=lambda t: (1 if t < 200 else 0, -8.12230 + 2.6e-5 * min(t, 190), -34.92342 - 0.88e-5 * min(t, 190))),
+        corre_taxiway("taxiway: aviao no patio, 70 m ao lado, nao para", "CHEGOU",
+                      "M5 -8.116992 -34.925232; ESPERA -8.116149 -34.926525", 10, along=962, cross=-162, proa=180, pista=RECIFE,
+                      outro=lambda t: (1, -8.12000, -34.92480)),
+        corre_taxiway("taxiway: ponto atras do aviao, recusa", "erro", "R 45.320362 -75.673607; D 45.320667 -75.672920; A 45.321293 -75.671509", 0, along=2500),
         corre_rolagem("rolagem: tocou no eixo, nem usa o leme", cross=0.6, proa=-0.1, sem_leme=True),
         corre_rolagem("rolagem: 5 m fora, proa 3 graus", cross=5, proa=3),
         corre_rolagem("rolagem: idem, leme 50% mais forte", cross=5, proa=3, resposta=1.5),

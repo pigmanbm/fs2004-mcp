@@ -88,5 +88,5 @@ if __name__ == "__main__":
     lista, pernas = monta(pistas(arq), partida, resto)
     open(saida, "w", newline="").write(texto(lista, "%s to %s" % (partida, lista[-1][0])))
     for de, para, p, nm in pernas:
-        print("%s-%s pista %02d (%.0f verdadeiro, %d ft, ILS %s, elev %d): %d nm, ~%d min, %d gal com 10%%" % (
-            de, para, p["num"], p["rumo"], p["comp"], p["ils"], p["alt"], nm, (nm - 60) / 7.15 + 25, (35 + .37 * nm) * 1.1))
+        print("%s-%s pista %02d (%.0f verdadeiro, %d ft, ILS %s, elev %d): %d nm, ~%d min, %d gal com 10%% + 100" % (
+            de, para, p["num"], p["rumo"], p["comp"], p["ils"], p["alt"], nm, (nm - 60) / 7.15 + 25, (35 + .37 * nm) * 1.1 + 100))

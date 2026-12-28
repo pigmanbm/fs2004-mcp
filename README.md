@@ -61,19 +61,22 @@ Nada de terceiros vem neste repositório: baixe cada um da página do autor. O p
 | `pausa` | Pausa e despausa |
 | `velocidade_simulacao` | Velocidade do simulador, até 16x |
 | `acertar_relogio` | Hora local e UTC juntas; espera o FS2004 recarregar o cenário |
-| `combustivel` | Lê os tanques, prevê o gasto da perna + 10% e abastece |
+| `combustivel` | Lê os tanques, prevê o gasto da perna + 10% + 100 galões de reserva e abastece |
 | `voar_rota` | Segue uma lista de pontos pela proa do AP, corrigindo o vento |
 | `rota_situacao` | Acompanha a rota; responde na hora se pausarem ou se um alarme acender |
 | `rota_cancelar` | Para de seguir a rota |
 | `final` | Distância, desvio lateral e altura em relação à rampa |
-| `pousar` | Pouso automático: eixo, rampa, velocidade, arredondamento e freio |
+| `pousar` | Pouso automático: eixo, rampa, velocidade, arredondamento e freio. Com `pista_curta`, a mira sai da tabela (5 m a mais por grau: 3° = 20 m, 4° = 25 m) |
 | `pousar_situacao` | Acompanha o pouso em andamento |
 | `pousar_cancelar` | Interrompe o pouso |
 | `rolagem` | Só o arredondamento, o toque e a frenagem |
 | `taxiar` | Com o avião em cima da pista: volta até a cabeceira e alinha |
+| `taxiar_rota` | Segue as taxiways ponto a ponto (dados do `t5.csv`), freia nas curvas e espera se houver avião na frente |
 | `decolar` | Freio, 90%, confere os motores, corrida, rotação, trem e passagem para o AP |
 | `solo_situacao` | Acompanha o táxi ou a decolagem |
 | `solo_cancelar` | Interrompe o táxi ou a decolagem |
+| `salvar_voo` | Salva o voo no FS2004 com o nome dado |
+| `ir_pra_pista` | Põe o avião direto numa cabeceira, para testes (ainda não usada no simulador) |
 | `ler_offset` / `escrever_offset` | Acesso cru aos offsets do FSUIPC |
 
 ### Plano do dia num arquivo só
@@ -154,6 +157,8 @@ Os valores do pouso vieram de voo, não de manual. No diário são 13 voos entre
 | La Paz, a 13.310 ft: decolagem abortada com os motores bons, porque a ponte exigia 35 kt em 8 s | O limite acompanha a densidade do ar |
 | Cuiabá: tocou a 1.038 m. O cenário tinha carregado a pista 141 ft mais baixa que no arquivo, e voltou ao normal ao recarregar | A `pousar` mede o chão e corrige a rampa, ou arremete se a pista não der |
 | Caracas: o comandante abriu os spoilers na final, como teste, e ninguém percebeu | A `pousar` fecha o spoiler e avisa; a `rota_situacao` mostra os alarmes |
+| Tegucigalpa: rampa de 4° por causa de um morro, com a mira de 10 m que servia pra 3°. O trem de trás tocou uns 2 m antes do asfalto | A mira de pista curta passou a depender da rampa (`pista_curta`) |
+| Guatemala: o comandante desligou o AP a 344 ft, como teste, e de novo na arremetida. O nariz foi a 25° e a velocidade caiu a 116 nós | A arremetida ganha velocidade primeiro, recolhe trem e flap no caminho, e religa o AP se ele cair com o avião lento |
 
 O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 
@@ -164,14 +169,14 @@ O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 
 ## Testes sem o simulador
 
-`python testes/simulador.py` roda pouso, rota, táxi e decolagem num avião simplificado, sem Windows nem FS2004. São 43 casos: pouso com vento, rajada, painel em Mach, chegada alta ou torta, queda do piloto automático, spoiler aberto e pista em outra altura; rota com vento em até 16x; táxi, alinhamento, decolagem torta, compensador esquecido, motor fraco e ar ralo. A física é grosseira: serve para pegar erro de lógica, não para calibrar pouso.
+`python testes/simulador.py` roda pouso, rota, táxi e decolagem num avião simplificado, sem Windows nem FS2004. São 62 casos: pouso com vento, rajada, painel em Mach, chegada alta ou torta, queda do piloto automático, spoiler aberto e pista em outra altura; nível do mar; rota com vento em até 16x; táxi pela pista e pelas taxiways, avião na frente, alinhamento, decolagem torta, compensador esquecido, motor fraco e ar ralo. A física é grosseira: serve para pegar erro de lógica, não para calibrar pouso.
 
 ## Cuidados
 
 - Não cancele o pouso abaixo de 100 ft: na fase final o cancelamento zera as manetes. Deixe terminar ou assuma antes.
-- `taxiar` só anda em cima da pista: não conhece taxiways nem enxerga outros aviões.
+- `taxiar` só anda em cima da pista e não enxerga outros aviões. `taxiar_rota` espera quem está na frente, na mesma linha, mas não desvia de quem vem de frente e não confere se há avião na final antes de entrar na pista.
 - `taxiar` e `decolar` foram usadas em mais de 15 aeroportos no FS2004, só com o Learjet 45. O táxi parou sempre a menos de 1 m do eixo, mas em pista estreita (Melilla, 23 m) passou uns 2 m da beirada na meia-volta. A primeira decolagem, em Florianópolis, tombou depois de sair do chão; corrigida, não aconteceu de novo.
-- Pista perto do nível do mar: o avião pode flutuar e tocar mais longe.
+- Pista perto do nível do mar: o toque sai mais longe que a mira. Com o Learjet no Recife foram 132 m a mais; antes da correção eram de 200 a 500 m, conforme o aeroporto.
 - A previsão de `combustivel` foi ajustada para um único avião, o Learjet 45 a 30.000 ft e 280 kt.
 - A ponte não enxerga teclado, menus nem janelas: só o efeito deles no avião.
 - Joystick conectado pode brigar com os eixos.
