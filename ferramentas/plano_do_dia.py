@@ -4,7 +4,10 @@ python plano_do_dia.py r5.csv saida.PLN SLLP "SPIM/15:MAR1 -12.55 -77.25;MAR2 -1
 
 O primeiro e a partida; cada seguinte e ICAO, com /pista e :pontos opcionais. Sem pista, escolhe a
 mais alinhada com a chegada. Antes de cada pouso entra sozinho o ponto F+ICAO, 17 nm na final.
-r5.csv sai do MakeRunways."""
+r5.csv sai do MakeRunways.
+
+Com IFR:29000 no lugar do primeiro argumento extra (antes da partida), faz um plano IFR direto nesse
+nivel, sem pontos no meio: python plano_do_dia.py r5.csv saida.PLN IFR:29000 LPPT GMME"""
 import csv
 import math
 import sys
@@ -73,9 +76,9 @@ def monta(P, partida, resto):
     return lista, pernas
 
 
-def texto(lista, titulo, nivel=30000):
+def texto(lista, titulo, nivel=30000, tipo="VFR"):
     d, c = lista[0], lista[-1]
-    L = ["[flightplan]", "AppVersion=9.1.40901", "title=" + titulo, "description=%s, %s" % (d[0], c[0]), "type=VFR",
+    L = ["[flightplan]", "AppVersion=9.1.40901", "title=" + titulo, "description=%s, %s" % (d[0], c[0]), "type=" + tipo,
          "routetype=0", "cruising_altitude=%d" % nivel, "departure_id=%s, %s" % (d[0], coord(d[2], d[3])),
          "destination_id=%s, %s" % (c[0], coord(c[2], c[3])), "departure_name=" + d[0], "destination_name=" + c[0]]
     for i, (n, t, p, alt) in enumerate(lista):
@@ -84,9 +87,13 @@ def texto(lista, titulo, nivel=30000):
 
 
 if __name__ == "__main__":
-    arq, saida, partida, *resto = sys.argv[1:]
+    arq, saida, *resto = sys.argv[1:]
+    ifr = resto.pop(0)[4:] if resto[0].startswith("IFR:") else None
+    partida, resto = resto[0], resto[1:]
     lista, pernas = monta(pistas(arq), partida, resto)
-    open(saida, "w", newline="").write(texto(lista, "%s to %s" % (partida, lista[-1][0])))
+    if ifr:                      # no IFR quem leva ate a final e o controle
+        lista = [x for x in lista if x[1] == "A"]
+    open(saida, "w", newline="").write(texto(lista, "%s to %s" % (partida, lista[-1][0]), int(ifr or 30000), "IFR" if ifr else "VFR"))
     for de, para, p, nm in pernas:
         print("%s-%s pista %02d (%.0f verdadeiro, %d ft, ILS %s, elev %d): %d nm, ~%d min, %d gal com 10%% + 100" % (
             de, para, p["num"], p["rumo"], p["comp"], p["ils"], p["alt"], nm, (nm - 60) / 7.15 + 25, (35 + .37 * nm) * 1.1 + 100))

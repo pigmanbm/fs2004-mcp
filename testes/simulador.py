@@ -356,8 +356,8 @@ class SimSolo:
         """Um aviao do simulador na frente: outro(t) da (id, lat, lon)."""
         b = bytearray(960)
         if s.outro:
-            ident, la, lo = s.outro(s.t)
-            struct.pack_into("<Ifff", b, 0, ident, la, lo, 37)
+            ident, la, lo, rumo, kt = (*s.outro(s.t), 0, 0)[:5]
+            struct.pack_into("<IfffHH", b, 0, ident, la, lo, 37, int(rumo * 65536 / 360) % 65536, kt)
             b[22:29] = b"Trafego"
             s.perto = min(s.perto, math.hypot((la - s.lat) * 111120, (lo - s.lon) * 111120 * math.cos(math.radians(la))) if ident else 1e9)
         return bytes(b)
@@ -490,6 +490,7 @@ class SimRota(Sim):
         s.taxa, s.fd, s.utc, s.local, s.chao = taxa, 0, 43200.0, 8 * 3600.0, 0
         s.tq = {0: [0, 359], 8: [0, 269], 32: [0, 269]}
         s.trilha, s.pedidas = [], []
+        s.trem_cima = False
         s.recarga = -1.0          # ate quando o FS esta recarregando o cenario
 
     def step(s, dt):
@@ -504,6 +505,8 @@ class SimRota(Sim):
         for off, b in writes:
             if off in (0x07BC, 0x07C8, 0x07D0, 0x07DC) and any(b):
                 s.fd = 1
+            if off == 0x0C1A:
+                s.taxa = struct.unpack("<H", b)[0] / 256
             if off == 0x07CC:
                 s.pedidas.append(struct.unpack("<H", b)[0] * 360 / 65536)
             if off == 0x2EE0:
@@ -529,7 +532,7 @@ class SimRota(Sim):
             elif off == 0x0C1A: r = struct.pack("<H", int(s.taxa * 256))
             elif off == 0x2EE0: r = struct.pack("<I", s.fd)
             elif off == 0x0264: r = struct.pack("<H", int(s.t < s.recarga))
-            elif off == 0x0BE8: r = struct.pack("<I", 0 if s.t < s.recarga else 16383)
+            elif off == 0x0BE8: r = struct.pack("<I", 0 if s.t < s.recarga or s.trem_cima else 16383)
             elif off == 0x0E90: r = struct.pack("<H", int(s.vento_lido[1]))
             elif off == 0x0E92: r = struct.pack("<H", int(s.vento_lido[0] / 360 * 65536) % 65536)
             out.append(r)
@@ -579,6 +582,204 @@ def corre_rota(nome, espera, longe_max, mexe=None, acima=None, volta_max=None, r
     print("OK   " if ok else "FALHA", nome, {"fase": q["fase"], "passou_a_nm": [round(x, 2) for x in longe],
                                             **({"motivo": q["motivo"]} if "motivo" in q else {})})
     return ok
+
+
+def corre_rota_teimosa():
+    """O AP que responde atrasado, ou perde uma escrita, nao e o piloto assumindo (Acra, 29/12/2026)."""
+    velho, conta = SimRota.process, [0, 0]
+
+    def process(s, reads=(), writes=()):
+        antes = s.ap["hv"]
+        for off, _ in writes:
+            if off == 0x07CC:
+                conta[0] += 1
+                if conta[0] == 4:
+                    conta[1] = 3                    # a 4a proa pedida demora 3 leituras pra aparecer
+                elif conta[0] == 6:
+                    writes = [w for w in writes if w[0] != 0x07CC]          # e a 6a se perde
+        r = velho(s, reads, writes)
+        if conta[1] and any(o == 0x07CC for o, _ in reads):
+            conta[1] -= 1
+            r = [struct.pack("<H", int(antes / 360 * 65536 + 3000) % 65536) if o == 0x07CC else x for (o, _), x in zip(reads, r)]
+        return r
+    SimRota.process = process
+    try:
+        ok = corre_rota("rota: AP que responde atrasado e escrita perdida: segue ate o fim", "FIM DA ROTA", 1.2, vento=(270, 60))
+    finally:
+        SimRota.process = velho
+    return ok and conta[0] >= 7
+
+
+def corre_quique():
+    """Tocou, quicou e tocou de novo (Recife, 29/12/2026): o reverso tem que ser pedido outra vez."""
+    velho, e = Sim.process, {"toque": None, "voo": False, "rev": []}
+
+    def process(s, reads=(), writes=()):
+        for off, b in writes:
+            if off == 0x088C and struct.unpack("<h", b)[0] < 0:
+                e["rev"].append(s.t)
+        r = velho(s, reads, writes)
+        for i, (off, n) in enumerate(reads):
+            if off == 0x0366 and any(r[i]):
+                if e["toque"] is None:
+                    e["toque"] = s.t
+                if 0.4 < s.t - e["toque"] < 1.2:
+                    e["voo"] = True
+                    r[i] = b"\0" * n
+        return r
+    Sim.process = process
+    try:
+        ok = corre("quicou no pouso: para na pista", "PAROU")
+    finally:
+        Sim.process = velho
+    depois = [t for t in e["rev"] if t > (e["toque"] or 0) + 1.2]
+    return [ok, diz("quicou no pouso: pede o reverso de novo no segundo toque", e["voo"] and bool(depois), len(e["rev"]), len(depois))]
+
+
+def corre_go_around():
+    """A torre manda arremeter na final curta (Nouakchott, 29/12/2026)."""
+    velha, M.MemoriaFS = M.MemoriaFS, None
+    falas, feito = [], []
+
+    class Mem:
+        def __enter__(q): return q
+        def __exit__(q, *_): pass
+        def pedacos(q): yield 0x10000, b"".join(b"\0<P>" + f + b"</P>\0" for f in falas)
+        def ler(q, e, n): return b""
+    M.MemoriaFS = Mem
+    passo = Sim.step
+
+    def step(s, dt):
+        passo(s, dt)
+        if not feito and s.alt - PISTA[3] < 300:
+            feito.append(1)
+            T["atc"]()
+            falas.append(b"Learjet 6LJ, go around, traffic on the runway.")
+            T["atc"]()
+    Sim.step = step
+    try:
+        return corre("torre manda arremeter a 300 ft: arremete", "ARREMETIDA")
+    finally:
+        Sim.step, M.MemoriaFS = passo, velha
+
+
+def corre_acuse():
+    """Um acuse por fala, mesmo com o menu teimando na memoria; e fala velha nao vira aviso ao ligar."""
+    s = SimRota(39.2, -8.9, 200, 3500, 190, -5, 100)
+    s.t = 1000.0                                  # o relogio de verdade nao comeca do zero
+    M.fs = s
+    para, telas = [], []
+
+    def dorme(d):
+        if para:
+            raise SystemExit
+        relogio.sleep(0.001)
+        s.step(d)
+    M.time = types.SimpleNamespace(time=lambda: s.t, sleep=dorme)
+    c = Controle(s, {"a": ("Lisbon Ground on 118.950", [("Acknowledge Taxi Clearance", "a", None), ("Say Again", "a", None)])}, "a")
+    c.com1 = 118.95
+    c.falas.append("Learjet 6LJ, turn left heading 100.")
+    velho = s.process
+
+    def process(reads=(), writes=()):
+        telas.extend(b for o, b in writes if o == 0x3380)
+        return velho(reads, writes)
+    s.process = process
+
+    class Mem:
+        def __enter__(q): return q
+        def __exit__(q, *_): pass
+        def pedacos(q): yield 0x10000, c.memoria()
+        def ler(q, e, n): return c.memoria()[e - 0x10000:e - 0x10000 + n]
+    velha, M.MemoriaFS = M.MemoriaFS, Mem
+    try:
+        T["rota_situacao"]()
+        T["radio_vigiar"](True)
+        ts = [threading.Thread(target=v, daemon=True) for v in M.VIGIAS[:2]]
+        t0 = s.t
+        for t in ts:
+            t.start()
+        while s.t < t0 + 25:
+            relogio.sleep(0.002)
+        um = len(c.teclas)
+        c.falas.append("<P>Learjet 6LJ, did you copy?")
+        while s.t < t0 + 28 or (len(c.teclas) == um and s.t < t0 + 60):
+            relogio.sleep(0.002)
+        dois = len(c.teclas)
+        while s.t < t0 + 75:
+            relogio.sleep(0.002)
+        para.append(1)
+        for t in ts:
+            t.join(5)
+        T["radio_vigiar"](False)
+        av = T["rota_situacao"]().get("avisos", [])
+    finally:
+        M.MemoriaFS = velha
+    vazias = [i for i, b in enumerate(telas) if not b.strip(b" \0")]
+    return [diz("radio: um acuse so por fala, reaperta calado, outro se o controle cobrar", 1 < um <= 4
+                and sum("Acusado" in x for x in av) == 3 and not any("heading 100" in x or "<P>" in x for x in av), um, dois, av),
+            diz("texto na tela do FS some depois de lido", bool(vazias) and vazias[-1] == len(telas) - 1 > 0, len(telas), vazias)]
+
+
+def corre_relogio():
+    """Alguem mexe na velocidade do simulador: canta. Com um pouso baixo em andamento: volta pra 1x."""
+    s = SimRota(39.2, -8.9, 200, 3500, 190, -5, 100)
+    s.t = 1000.0
+    M.fs = s
+    para = []
+
+    def dorme(d):
+        if para:
+            raise SystemExit
+        relogio.sleep(0.001)
+        s.step(0.1)
+        if s.t > 1000.5 and s.taxa == 1 and len(vistas) == 1:
+            s.taxa = 16
+            vistas.append(16)
+        if s.t > 1002:
+            para.append(1)
+    vistas = [1]
+    M.time = types.SimpleNamespace(time=lambda: s.t, sleep=dorme)
+    T["rota_situacao"]()
+    t = threading.Thread(target=M.VIGIAS[1], daemon=True)
+    t.start()
+    t.join(20)
+    av = T["rota_situacao"]().get("avisos", [])
+    a = diz("alguem poe 16x no cruzeiro: canta, e nao desfaz", any("16x" in x for x in av) and s.taxa == 16, av)
+    if not TEM_MAPA:
+        return [a]
+    b, s = _solo_em("LPPT", 38.79452, -9.130785, 202.6)
+    taxa, velho = [16], s.process
+
+    def process(reads=(), writes=()):
+        for o, x in writes:
+            if o == 0x0C1A:
+                taxa[0] = struct.unpack("<H", x)[0] / 256
+        r = velho(reads, writes)
+        return [struct.pack("<H", int(taxa[0] * 256)) if o == 0x0C1A else x for (o, _), x in zip(reads, r)]
+    s.process = process
+    T["taxi_mapa"]("03")
+    taxa[0] = 16
+    fim, dorme2 = [], M.time.sleep
+    t = threading.Thread(target=M.VIGIAS[1], daemon=True)
+
+    def dorme3(d):
+        if threading.current_thread() is t:
+            if fim:
+                raise SystemExit
+            relogio.sleep(0.005)
+        else:
+            dorme2(d)
+    M.time.sleep = dorme3
+    t.start()
+    t0 = relogio.time()
+    while taxa[0] != 1 and relogio.time() - t0 < 5:
+        relogio.sleep(0.01)
+    fim.append(1)
+    t.join(5)
+    T["solo_cancelar"]()
+    _espera_solo()
+    return [a, diz("alguem poe 16x no taxi: volta pra 1x", taxa[0] == 1, taxa)]
 
 
 def corre_perna():
@@ -654,6 +855,406 @@ def M_viva():
                for t in threading.enumerate())
 
 
+# ---------------------------------------------------------------------------
+# Mapa, meia-volta, impasse e radio (29/12/2026)
+# ---------------------------------------------------------------------------
+# Os dados dos aeroportos saem do seu FS2004 (MakeRunways) e nao vem no repositorio: copie r5.csv, t5.csv e
+# f5.csv pra testes/mapa. Sem eles, os testes de taxi pelo mapa sao pulados.
+PASTA_MAPA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mapa")
+TEM_MAPA = all(os.path.exists(os.path.join(PASTA_MAPA, f)) for f in ("r5.csv", "t5.csv", "f5.csv"))
+M.MAPA = M.Mapa(PASTA_MAPA)
+
+
+def diz(nome, ok, *mais):
+    print("OK   " if ok else "FALHA", nome, *mais)
+    return bool(ok)
+
+
+def corre_mapa():
+    r = []
+    a = M.MAPA.aeroporto("LEMD")
+    t = a.ate_a_pista(a.xy(40.530618, -3.577415), 0, "36L", "Z3 Z5 Z6 Z7 Z8 S1".split())
+    r.append(diz("mapa: Madrid, a rota que o solo mandou", t["taxiways"] == "Z3 Z5 Z6 Z7 Z8 S1" and 4300 < t["metros"] < 4500
+                 and math.dist(t["pontos"][-1][1], a.xy(40.492947, -3.575413)) < 2, t["taxiways"], t["metros"]))
+    a = M.MAPA.aeroporto("LFPO")
+    p = a.xy(48.727989, 2.343601)
+    t = a.ate_a_pista(p, 77, "25", evitar=[a.xy(48.72810, 2.34416)])
+    r.append(diz("mapa: Orly, desvia do Pacifica pela paralela sul", t["taxiways"].startswith("W44 W45 W47"), t["taxiways"]))
+    a = M.MAPA.aeroporto("LPPT")
+    p = a.xy(38.79452, -9.130785)
+    r.append(diz("mapa: Lisboa, avisa que cruza a pista", a.ate_a_pista(p, 22.6, "03")["cruza"] == ["17", "21", "35"]
+                 and not a.ate_a_pista(p, 22.6, "21")["cruza"]))
+    m, s = a.mira("03")
+    m2, _ = a.mira("21")
+    r.append(diz("mira pela saida, com teto e cabeceira deslocada", (m, s["taxiway"]) == (1000, "U5") and m2 >= 800, m, m2))
+    a = M.MAPA.aeroporto("FACT")
+    q = a.pista("19")
+    m, s = a.mira("19")
+    c = a.livrar(a.ponto(q, m + M.CORRE_M), q["rumo"])
+    r.append(diz("Cidade do Cabo, 19: mira e livra pro lado do patio (direita)", s["lado"] == "direita" and a.no_eixo(q, c[-1][1])[1] > 80
+                 and M.MAPA.aeroporto("LEMD").sem_patio(M.MAPA.aeroporto("LEMD").pista("36L")) == 0, m, s))
+    ruim = 0
+    for ic in ("LFPO", "LEMD", "LPPT", "GMME"):
+        a = M.MAPA.aeroporto(ic)
+        for n in a.pistas:
+            for k, tipo in enumerate(a.tipo):
+                if tipo == 5 and not a.ate_a_pista(a.nos[k], 0, n):
+                    ruim += 1
+    r.append(diz("de toda vaga de patio se chega em toda pista (4 aeroportos)", ruim == 0, ruim))
+    c = {e: [x[0] for x in M.MAPA.aeroporto("LPPT").circuito("03", e, (0, 50000))] for e in ("reto", "vento esquerda", "base direita")}
+    r.append(diz("circuito", c["vento esquerda"] == ["VENTO1", "VENTO2", "BASE", "FINAL"] and c["reto"][-1] == "FINAL", c))
+    return r
+
+
+def _solo_em(icao, la, lo, proa, outros=lambda t: []):
+    a = M.MAPA.aeroporto(icao)
+    q = next(iter(a.pistas.values()))
+    SimSolo.PISTA = (la, lo, 0, q["elev"], 9000)
+    s = SimSolo(0, 0, proa)
+    s.trilha = []
+
+    def tcas():
+        b = bytearray(960)
+        for i, (nome, *v) in enumerate(outros(s.t)):
+            struct.pack_into("<IfffHH", b, i * 40, i + 1, v[0], v[1], v[2], int(v[3] * 65536 / 360) % 65536, int(v[4]))
+            b[i * 40 + 22:i * 40 + 22 + len(nome)] = nome.encode()
+        return bytes(b)
+    s.tcas = tcas
+    M.fs = s
+    principal = threading.current_thread()
+
+    def dorme(d):
+        if threading.current_thread() is principal:
+            relogio.sleep(0.01)
+        else:
+            for _ in range(max(1, int((d + 0.02) / 0.02))):
+                s.step(0.02)
+            s.trilha.append(a.xy(s.lat, s.lon))
+    M.time = types.SimpleNamespace(time=lambda: s.t, sleep=dorme)
+    return a, s
+
+
+def _espera_solo(lim=60, ate=None):
+    t, q = relogio.time(), {}
+    while relogio.time() - t < lim:
+        relogio.sleep(0.02)
+        q = T["solo_situacao"]()
+        if ate and ate(q):
+            break
+        if q["fase"] in ("CHEGOU", "ABORTADO", "ERRO", "CANCELADO") and not M_viva():
+            break
+    return q
+
+
+def corre_taxi_mapa():
+    r = []
+    # Madrid: parado pro norte na Z3, o solo mandou pra 36L, la atras
+    a, s = _solo_em("LEMD", 40.530618, -3.577415, 0)
+    q = T["taxi_mapa"]("36L", via="Z3 Z5 Z6 Z7 Z8 S1")
+    q = _espera_solo()
+    abriu = max(a.perto(p)[0] for p in s.trilha)
+    longe = math.dist(a.xy(s.lat, s.lon), a.xy(40.492947, -3.575413))
+    r.append(diz("taxi_mapa: meia-volta na taxiway e 4,4 km ate a espera", q["fase"] == "CHEGOU" and longe < 3 and abriu < 24,
+                 {"abriu_m": round(abriu, 1), "parou_a_m": round(longe, 1), "s": round(s.t)}, q.get("motivo", "")))
+    q = T["entrar_na_pista"]()
+    q2 = _espera_solo()
+    ao, lado = a.no_eixo(a.pista("36L"), a.xy(s.lat, s.lon))
+    torto = M._dif(s.hdg, a.pista("36L")["rumo"])
+    r.append(diz("entrar_na_pista alinha pra decolar", q2["fase"] == "CHEGOU" and abs(lado) < 4 and abs(torto) < 2 and ao < 200,
+                 {"eixo_m": round(lado, 1), "torto": round(torto, 1), "da_cabeceira_m": round(ao)}))
+    # com alguem na pista, nao entra
+    a, s = _solo_em("LEMD", 40.492930, -3.575490, 70, lambda t: [("Pacifica 1", 40.500, -3.574665, 2004, 0, 40)])
+    T["taxi_mapa"]("36L")
+    _espera_solo()
+    q = T["entrar_na_pista"]()
+    r.append(diz("entrar_na_pista: com aviao na pista, espera", "esperar" in q, q))
+    # Orly: Pacifica de frente na W44
+    a, s = _solo_em("LFPO", 48.727900, 2.343200, 74, lambda t: [("Pacifica 5982", 48.72830, 2.34520, 299, 254, 0)])
+    T["taxi_mapa"]("25")
+    q = _espera_solo(ate=lambda q: "impasse" in q)
+    imp = q.get("impasse", "")
+    q = T["taxi_mapa"](desviar=True)
+    rota = q.get("taxiways", "")
+    q = _espera_solo()
+    r.append(diz("impasse de frente em Orly: percebe, vira e vai por outro lado", "5982" in imp and "W47" in rota
+                 and q["fase"] == "CHEGOU", rota, q.get("motivo", ""), round(s.t)))
+    # Lisboa: parou no pouso, livra
+    a, s = _solo_em("LPPT", 38.781610, -9.135786, 22.7)
+    q = T["livrar_pista"]()
+    f = _espera_solo()
+    lado = abs(a.no_eixo(a.pista("03"), a.xy(s.lat, s.lon))[1])
+    a2, s2 = _solo_em("LPPT", 38.79452, -9.130785, 202.6)
+    T["taxi_mapa"]("03")
+    s2.o["flap"] = 1.0 if "flap" in s2.o else None
+    antes, escritas = s2.process, []
+    s2.process = lambda reads=(), writes=(): (escritas.extend(o for o, _ in writes), antes(reads, writes))[1]
+    q3 = T["livrar_pista"]()
+    r.append(diz("livrar_pista no meio de outra manobra: recusa sem mexer no flap", "erro" in q3 and 0x0BDC not in escritas, q3))
+    T["solo_cancelar"]()
+    _espera_solo()
+    r.append(diz("livrar_pista em Lisboa, pela U5, do lado do patio", q["saida"] == "U5" and f["fase"] == "CHEGOU" and lado > 85, round(lado)))
+    return r
+
+
+FRASES = (
+    ("Learjet 6LJ, go around, make left traffic, runway 25.", {"pista": "25", "arremeter": True, "entrada": "vento esquerda"}),
+    ("Learjet 6LJ, enter right traffic, runway 6.", {"pista": "06", "entrada": "vento direita"}),
+    ("Learjet N456LJ, Orly Tower. Make left downwind, runway 7.  Altimeter 2992.", {"pista": "07", "entrada": "vento esquerda"}),
+    ("Learjet N456LJ, Lisbon Tower. Fly straight in, runway 3.  Altimeter 2992.", {"pista": "03", "entrada": "reto"}),
+    ("Learjet 6LJ, cleared to land runway 36L.", {"pista": "36L", "autorizado": "pouso"}),
+    ("Learjet N456LJ, cleared for takeoff runway 36L, west departure approved.", {"autorizado": "decolagem"}),
+    ("Learjet N456LJ, taxi to and hold short of runway 36L using taxiway Z3 Z5 Z6 Z7 Z8 S1. Contact tower on 118.075 when ready.",
+     {"pista": "36L", "taxi": "pista", "via": ["Z3", "Z5", "Z6", "Z7", "Z8", "S1"], "freq": 118.075}),
+    ("Learjet 6LJ, readback is correct. Contact ground on 121.9 when ready to taxi.", {"freq": 121.9, "quando_pronto": True}),
+    ("Learjet N456LJ, taxi to gate 35  using taxiway LS W3 W2.", {"taxi": "gate 35", "via": ["LS", "W3", "W2"]}),
+    ("Learjet N456LJ, is cleared to Sale airport as filed. Fly runway heading, climb and maintain 5,000. Departure frequency is "
+     "119.1, squawk 4076.", {"altitude": 5000, "freq": 119.1, "xpdr": "4076"}),
+    ("Learjet 6LJ, turn left heading 165, climb and maintain flight level 280.", {"proa": 165, "virar": "esquerda", "altitude": 28000}),
+    ("Learjet 6LJ, you are 12 miles north. Turn right heading 190, descend and maintain 3,000. Expect vectors ILS runway 22 "
+     "approach.", {"proa": 190, "altitude": 3000, "pista": "22", "aproximacao": "ils runway 22"}),
+    ("Learjet 6LJ, you are 8 miles north. Turn right heading 210. Maintain 2,500 until established on the localizer. Cleared ILS "
+     "runway 22 approach. Contact Sale Tower on 118.3.", {"proa": 210, "altitude": 2500, "autorizado": "aproximacao",
+                                                        "freq": 118.3, "chamar": "sale tower"}),
+    ("Learjet 6LJ, you're leaving my airspace. Resume own navigation. Contact Casablanca Center on 124.500.",
+     {"navegacao_propria": True, "freq": 124.5, "chamar": "casablanca center"}),
+    ("Learjet 6LJ, you were not cleared to land. Clear the runway.", {}),
+    ("Learjet 6LJ, did you copy?", {}),
+    ("Learjet 6LJ, Climb and maintain FL290.", {"altitude": 29000}),
+    ("Learjet 6LJ, please expedite your climb to FL290.", {"altitude": 29000}),
+    ("Learjet 6LJ, please expedite your descent to 5,000.", {"altitude": 5000}),
+    ("Learjet 6LJ contact Lisbon Departure on 119.1.", {"freq": 119.1, "chamar": "lisbon departure"}),
+    ("Learjet 6LJ, Turn right heading 165 proceed on course, Climb and maintain 7,000.",
+     {"proa": 165, "navegacao_propria": True, "altitude": 7000}),
+    ("Learjet 6LJ, hold position, caution the departing Boeing MD-80.", {"parar": True}),
+    ("Learjet 6LJ, continue taxi.", {"continuar": True}),
+    ("Learjet N456LJ, taxi to and hold short of runway 3 via taxiway S3 S2 S1 U3 U2 U1 M3. Contact tower on 118.1 when ready.",
+     {"pista": "03", "via": ["S3", "S2", "S1", "U3", "U2", "U1", "M3"], "taxi": "pista"}),
+    ("Learjet 6LJ, you are 300 feet above your assigned altitude. Descend and maintain 5,000.", {"altitude": 5000}),
+)
+
+
+def corre_frases():
+    ruins = [(f, M.entende(f)) for f, quer in FRASES if any(M.entende(f).get(k) != v for k, v in quer.items())
+             or (not quer and M.entende(f))]
+    return diz("entende o controle (%d frases do FS2004)" % len(FRASES), not ruins, ruins)
+
+
+class Controle:
+    """Um controle de mentira: as paginas de menu e as falas na memoria, como o fs9.exe guarda."""
+
+    def __init__(s, sim, paginas, atual):
+        s.sim, s.paginas, s.atual, s.falas, s.teclas = sim, paginas, atual, [], []
+        s.com1, s.velha = None, None              # velha: menu de antes que continua inteiro na memoria (Rabat)
+        velho = sim.process
+
+        def process(reads=(), writes=()):
+            for off, b in writes:
+                if off == 0x3110:
+                    s.tecla(struct.unpack("<Q", b)[0] - 66171)
+            r = velho(reads, [w for w in writes if w[0] != 0x3110])
+            return [struct.pack("<H", M.freq_to_bcd(s.com1)) if s.com1 and o == 0x034E else x for (o, _), x in zip(reads, r)]
+        sim.process = process
+
+    def tecla(s, n):
+        com, op = s.paginas[s.atual]
+        s.teclas.append((s.atual, n))
+        if n <= len(op):
+            nome, vai, fala = op[n - 1]
+            if nome.startswith("[ Tune"):
+                s.com1 = float(nome.split(" on ")[1].split()[0])
+            s.atual = vai
+            if fala:
+                s.falas.append(fala)
+
+    def memoria(s):
+        def pagina(com, op):
+            b = struct.pack("<11I", len(op), *([1] * 10)).rjust(64, b"\0")
+            b += (com if com.startswith("Select") else "Choose an option for %s:" % com).encode().ljust(0x100, b"\0")
+            return b + b"".join(o[0].encode().ljust(0x80, b"\0") for o in op) + b"\0" * 0x80 * (10 - len(op))
+        com, op = s.paginas[s.atual]
+        b = b"\0" * 64
+        if s.velha:
+            b += pagina(*s.velha)
+            for i, o in enumerate(s.velha[1]):
+                t = "%d - %s" % (i + 1, o[0])
+                b += b"\0\0" + t.encode() + b"\0\0\0"
+                b += b"\0" * (len(b) % 2) + b"\0\0" + t.encode("utf-16-le") + b"\0\0"
+        b += pagina(com, op)
+        b += pagina("Barajas Ground on 121.700", [("Acknowledge Taxi Clearance",), ("Say Again",)])      # de outro aviao
+        for i, o in enumerate(op):
+            t = "%d - %s" % (i + 1, o[0])
+            b += b"\0\0" + t.encode() + b"\0\0\0"
+            b += b"\0" * (len(b) % 2) + b"\0\0" + t.encode("utf-16-le") + b"\0\0"
+        b += b"\0" * (len(b) % 2) + "1 - Acknowledge Landing Clearance".encode("utf-16-le") + b"\0\0"      # texto velho
+        for f in s.falas:
+            b += b"\0<P>" + f.encode() + b"</P>\0"
+        return b
+
+
+def corre_radio():
+    r = []
+    s = SimRota(39.2, -8.9, 200, 3500, 190, -5, 100)
+    M.fs = s
+    M.time = types.SimpleNamespace(time=lambda: s.t, sleep=lambda d: s.step(d))
+    pag = {
+        "centro": ("Lisbon Center on 132.350", [("[ Tune Lisbon Center on 132.350 ]", "centro", None),
+                                                ("[ Nearest Airport List ]", "lista", None)]),
+        "lista": ("Select an airport from the following list:", [("[ Montijo ( LPMT ) ]", "x", None), ("[ Lisbon ( LPPT ) ]", "torre", None),
+                                               ("[ -- Back -- ]", "centro", None)]),
+        "torre": ("Lisbon Tower on 118.100", [("[ Tune Lisbon ATIS on 124.150 ]", "x", None),
+                                              ("Request Touch and Go", "x", None),
+                                              ("Request Full Stop Landing", "acusa",
+                                               "Learjet N456LJ, Lisbon Tower. Fly left downwind, runway 3.  Altimeter 2992.")]),
+        "acusa": ("Lisbon Tower on 118.100", [("Acknowledge Pattern Entry Instructions", "fim", None), ("Say Again", "x", None)]),
+        "fim": ("Lisbon Tower on 118.100", [("[ Tune Lisbon ATIS on 124.150 ]", "x", None), ("Say Again", "x", None)]),
+    }
+    c = Controle(s, pag, "centro")
+
+    class Mem:
+        def __enter__(q): return q
+        def __exit__(q, *_): pass
+        def pedacos(q): yield 0x10000, c.memoria()
+        def ler(q, e, n): return c.memoria()[e - 0x10000:e - 0x10000 + n]
+    velha, M.MemoriaFS = M.MemoriaFS, Mem
+    try:
+        j = T["atc"]()
+        r.append(diz("radio: acha a nossa janela no meio das dos outros", j["janela"]["com"] == "Lisbon Center on 132.350", j["janela"]))
+        q = T["radio_pedir"]("pouso", "LPPT")
+        r.append(diz("radio_pedir pouso: lista, torre, pedido, resposta e acuse", c.atual == "fim"
+                     and [n for _, n in c.teclas] == [2, 2, 3, 1] and q["ordem"].get("entrada") == "vento esquerda", q))
+        pag["fim"] = ("Lisbon Ground on 118.950", [("[ Tune Lisbon ATIS on 124.150 ]", "x", None), ("Request IFR Clearance", "le",
+                      "Learjet N456LJ, is cleared to Sale airport as filed. Fly runway heading, climb and maintain 5,000. Departure "
+                      "frequency is 119.1, squawk 4076.")])
+        pag["le"] = ("Lisbon Ground on 118.950", [("Read back (Acknowledge) IFR Clearance", "lido", None), ("Say Again", "x", None)])
+        pag["lido"] = ("Lisbon Ground on 118.950", [("Request Taxi IFR", "x", None), ("Cancel IFR", "x", None)])
+        q = T["radio_pedir"]("ifr")
+        r.append(diz("radio_pedir ifr: pede, ouve e le de volta", c.atual == "lido" and q["ordem"].get("xpdr") == "4076", q))
+        # troca de setor: acusa, sintoniza e se apresenta. E vetores de IFR e vetores de IFR
+        T["radio_vigiar"](True, obedecer_ifr=True)
+        para = []
+
+        def dorme(d):
+            if para:
+                raise SystemExit
+            s.step(d)
+        M.time.sleep = dorme
+        t = threading.Thread(target=M.VIGIAS[0], daemon=True)
+        c.paginas["lido"] = ("Lisbon Departure on 119.100", [("Acknowledge Handoff ", "sint", "Learjet 6LJ, contact Lisbon Center on 127.900."),
+                                                             ("Say Again", "x", None)])
+        c.paginas["sint"] = ("Lisbon Departure on 119.100", [("[ Tune Lisbon ATIS on 124.150 ]", "x", None),
+                                                             ("[ Tune Lisbon Center on 127.900 ]", "apres", None)])
+        c.paginas["apres"] = ("Lisbon Center on 127.900", [("Contact Lisbon Center", "vet", None), ("Cancel IFR", "x", None)])
+        c.paginas["vet"] = ("Lisbon Center on 127.900", [("Acknowledge Instruction", "centro", None), ("Say Again", "x", None)])
+        c.velha = ("Lisbon Departure on 119.100", [("[ Select a New IFR Destination ]", "x", None), ("Cancel IFR", "x", None)])
+        c.falas.append("Learjet 6LJ, turn left heading 165, descend and maintain 3,000.")
+        t.start()
+        t0 = relogio.time()
+        while c.atual != "centro" and relogio.time() - t0 < 10:
+            relogio.sleep(0.02)
+        relogio.sleep(0.2)
+        para.append(1)
+        t.join(5)
+        T["radio_vigiar"](False)
+        av = T["rota_situacao"]().get("avisos", [])
+        r.append(diz("vigia do radio: acusa sozinho e cumpre o vetor do IFR", c.atual == "centro" and abs(s.ap["hv"] - 165) < 0.1
+                     and abs(s.ap["av"] - 3000) < 2 and s.ap["vv"] < 0 and any("heading 165" in x for x in av), av[-3:]))
+    finally:
+        M.MemoriaFS = velha
+    # menu com pagina velha so em 16 bits nao engana (Lisboa)
+    p = {"com": "Lisbon Tower on 118.100", "opcoes": {"1": "Acknowledge Landing Clearance"}}
+    l = {"1 - Acknowledge Landing Clearance"}
+    r.append(diz("radio: texto velho, so em 16 bits, nao vale", M._telas_atc([p], set(), l, 118.1) == []
+                 and M._telas_atc([p], l, l, 118.1) == [p]))
+    return r
+
+
+def corre_hold():
+    """Hold position no meio do taxi: freio na hora; continue taxi: anda e chega."""
+    a, s = _solo_em("LPPT", 38.79452, -9.130785, 202.6)
+    velha = M.MemoriaFS
+    pag = {"solo": ("Lisbon Ground on 118.950", [("[ Tune Lisbon ATIS on 124.150 ]", "solo", None)])}
+    c = Controle(s, pag, "solo")
+
+    class Mem:
+        def __enter__(q): return q
+        def __exit__(q, *_): pass
+        def pedacos(q): yield 0x10000, c.memoria()
+        def ler(q, e, n): return c.memoria()[e - 0x10000:e - 0x10000 + n]
+    M.MemoriaFS = Mem
+    try:
+        T["atc"]()
+        T["taxi_mapa"]("03", via="S3 S2")
+        t = relogio.time()
+        while s.v < 5 and relogio.time() - t < 20:
+            relogio.sleep(0.005)
+        c.falas.append("Learjet 6LJ, hold position, caution the departing Boeing MD-80.")
+        T["atc"]()
+        t0 = s.t
+        while s.v > 0.1 and relogio.time() - t < 30:
+            relogio.sleep(0.002)
+        parou = s.t - t0
+        relogio.sleep(0.2)
+        parado = s.v < 0.1 and s.o["park"] > 0 and T["solo_situacao"]()["fase"].startswith("PARADO")
+        c.falas.append("Learjet 6LJ, continue taxi.")
+        T["atc"]()
+        q = _espera_solo()
+    finally:
+        M.MemoriaFS = velha
+    return diz("hold position: freio na hora; continue taxi: segue ate a espera", parado and parou < 30 and q["fase"] == "CHEGOU",
+               {"parou_em_s": round(parou, 1)}, q["fase"], q.get("motivo", ""))
+
+
+def corre_copiloto():
+    s = SimRota(39.2, -8.9, 200, 10400, 250, -5, 100)
+    s.ap.update(av=5000, vv=-2000)
+    s.trem_cima = True
+    M.fs = s
+    para = []
+
+    def dorme(d):
+        if para:
+            raise SystemExit
+        for _ in range(10):
+            s.step(d / 10)
+        if 5050 < s.alt < 5600:
+            s.ap["vv"] = -400
+        if s.alt < 5030 and s.t > 330:
+            s.ap.update(av=300, vv=-1500)
+        if s.t > 640:
+            para.append(1)
+    M.time = types.SimpleNamespace(time=lambda: s.t, sleep=dorme)
+    T["rota_situacao"]()
+    t = threading.Thread(target=M.VIGIAS[1], daemon=True)
+    t.start()
+    t.join(20)
+    av = T["pousar_situacao"]().get("avisos", [])
+    ok = all(any(x in a for a in av) for x in ("10.000 pes, descendo", "Nivelado, 5.0", "1000 pes, TREM", "TERRENO"))
+    return diz("copiloto canta: 10.000, nivelado, 1.000 pes com o trem em cima", ok, av)
+
+
+def corre_atc():
+    """Janela do controle: cabecalhos copiados da memoria do FS2004 no voo pra Reykjavik (29/12/2026)."""
+    viva = bytes.fromhex("fc66cc1851feffffb9435095070000a4e0ed6c200200000040af6c20e0af6c20" + "00" * 32)
+    morta = bytes.fromhex("0000000000000000e84281956d010080" + "42884288" * 12)
+    corpo = b"Choose an option for Sondrestrom Center on 121.300:\0".ljust(0x100, b"\xcd")
+    corpo += b"[ Tune Sondrestrom Center on 121.300 ]\0".ljust(0x80, b"\0") + b"[ Nearest Airport List ]\0".ljust(0x480, b"\0")
+    pag = M._pagina_atc(viva + corpo)
+    falas = M._mensagens_do_voo('[ATC]\nRadioMsg0="<P>Learjet 6LJ, did you copy?</P>"\nRadioMsg1="<P>Squawk 4076. </P>"\nx=1')
+    # Lisboa, 29/12/2026: menu de 2 opcoes por cima de um de 8, com os enderecos velhos ainda la
+    suja = bytes.fromhex("00000000400000004cdcb299d61000a4e0ed6c2002000000aca16c20d4a16c20f8a46c200ca56c2020a56c2034a56c20"
+                         "48a56c205ca56c200000000000000000")
+    corpo2 = b"Choose an option for Lisbon Ground on 118.950:\0".ljust(0x100, b"\xcd")
+    corpo2 += b"[ Tune Lisbon ATIS on 124.150 ]\0".ljust(0x80, b"\0") + b"Request IFR Clearance\0in Pattern\0]".ljust(0x480, b"\0")
+    pag2 = M._pagina_atc(suja + corpo2)
+    ok = ((pag2 or {}).get("opcoes") == {"1": "[ Tune Lisbon ATIS on 124.150 ]", "2": "Request IFR Clearance"}
+          and pag == {"com": "Sondrestrom Center on 121.300", "opcoes": {"1": "[ Tune Sondrestrom Center on 121.300 ]",
+                                                                      "2": "[ Nearest Airport List ]"}}
+          and M._pagina_atc(morta + corpo) is None and M._pagina_atc(viva[:20]) is None
+          and falas == ["Learjet 6LJ, did you copy?", "Squawk 4076."])
+    print("%-5s radio: le a janela do controle e as falas gravadas no voo" % ("OK" if ok else "FALHA"), pag)
+    return ok
+
+
 if __name__ == "__main__":
     elev_teste = PISTA[3]
     casos = [
@@ -723,6 +1324,9 @@ if __name__ == "__main__":
         corre_taxiway("taxiway: aviao mais devagar na frente", "CHEGOU",
                       "M5 -8.116992 -34.925232; ESPERA -8.116149 -34.926525", 10, along=962, cross=-162, proa=180, vel=19, pista=RECIFE,
                       outro=lambda t: (1 if t < 200 else 0, -8.12230 + 2.6e-5 * min(t, 190), -34.92342 - 0.88e-5 * min(t, 190))),
+        corre_taxiway("taxiway: aviao sai do patio de lado e cruza a M na nossa frente (Ottawa)", "CHEGOU",
+                      "M5 -8.116992 -34.925232; ESPERA -8.116149 -34.926525", 10, along=962, cross=-162, proa=180, pista=RECIFE,
+                      outro=lambda t: (1, -8.12180, -34.92210 - 7.0e-5 * max(0, min(t - 10, 60)), 270, 15 if 10 < t < 70 else 0)),
         corre_taxiway("taxiway: aviao no patio, 70 m ao lado, nao para", "CHEGOU",
                       "M5 -8.116992 -34.925232; ESPERA -8.116149 -34.926525", 10, along=962, cross=-162, proa=180, pista=RECIFE,
                       outro=lambda t: (1, -8.12000, -34.92480)),
@@ -758,8 +1362,20 @@ if __name__ == "__main__":
         corre_rota("rota: piloto gira a proa e assume", "PILOTO ASSUMIU", 0, mexe=True),
         corre_rota("rota: curva fechada nao leva a deriva do trecho antigo (Santiago)", "FIM DA ROTA", 6,
                    rota="A -35.6 -71.75; B -35.55 -69.0", vento=(270, 60), volta_max=5),
+        corre_rota_teimosa(),
+        corre_go_around(),
+        *corre_quique(),
+        *corre_relogio(),
         corre_perna(),
         corre_tanques(),
+        corre_atc(),
+        *(corre_mapa() + corre_taxi_mapa() + [corre_hold()] if TEM_MAPA else []),
+        corre_frases(),
+        *corre_radio(),
+        *corre_acuse(),
+        corre_copiloto(),
     ]
+    if not TEM_MAPA:
+        print("PULADOS os testes de taxi pelo mapa: faltam r5.csv, t5.csv e f5.csv em testes/mapa")
     print("%d de %d" % (sum(casos), len(casos)))
     sys.exit(0 if all(casos) else 1)

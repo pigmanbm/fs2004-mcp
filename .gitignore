@@ -15,3 +15,9 @@ avioes_prontos/
 
 # Cronometro da perna em andamento
 perna.json
+
+# Dados tirados do cenario do FS2004: cada um gera os seus
+testes/mapa/
+r5.csv
+t5.csv
+f5.csv

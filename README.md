@@ -20,7 +20,7 @@ O script fala direto com o FSUIPC pelo protocolo IPC dele (memória compartilhad
 |---|---|---|
 | Windows e Flight Simulator 2004 (FS9) | O simulador | Sua cópia |
 | FSUIPC 3 (`FSUIPC.dll`) | Porta de entrada para o simulador | [fsuipc.com](https://fsuipc.com/downloadspage/), seção do FS2004 |
-| MakeRunways (`MakeRwys.exe`) | Gera o `r5.csv` com as pistas do seu simulador | [fsuipc.com](https://fsuipc.com/downloadspage/) |
+| MakeRunways (`MakeRwys.exe`) | Gera o `r5.csv`, o `t5.csv` e o `f5.csv`, com as pistas, taxiways e frequências do seu simulador | [fsuipc.com](https://fsuipc.com/downloadspage/) |
 | Python 3.10 ou mais novo | Roda a ponte | [python.org](https://www.python.org/downloads/) |
 | Claude Desktop | Ou outro cliente MCP que rode servidor local | [claude.ai](https://claude.ai/download) |
 
@@ -76,7 +76,16 @@ Nada de terceiros vem neste repositório: baixe cada um da página do autor. O p
 | `solo_situacao` | Acompanha o táxi ou a decolagem |
 | `solo_cancelar` | Interrompe o táxi ou a decolagem |
 | `salvar_voo` | Salva o voo no FS2004 com o nome dado |
-| `ir_pra_pista` | Põe o avião direto numa cabeceira, para testes (ainda não usada no simulador) |
+| `ir_pra_pista` | Põe o avião direto numa cabeceira. É o atalho pra pular o táxi |
+| `taxi_mapa` | Acha o caminho pelo mapa do aeroporto (`t5.csv`) e taxia até a espera da pista, pelas taxiways que o solo mandou |
+| `entrar_na_pista` | Da espera, olha o radar, entra e alinha |
+| `decolar_da_pista` / `pousar_em` | `decolar` e `pousar` com os dados da pista tirados do mapa |
+| `chegada` | Monta os pontos até a final, do jeito que a torre pediu |
+| `livrar_pista` | Depois de parar, sai pela primeira saída que leva ao pátio |
+| `atc` | Lê a janela do controle e escolhe uma opção dela |
+| `radio_pedir` | Faz um pedido inteiro no rádio: autorização IFR, táxi, decolagem ou pouso |
+| `radio_vigiar` | Copiloto do rádio: lê cada fala, acusa, troca de frequência e, no IFR, cumpre proa, altitude e transponder |
+| `ler_memoria` / `procurar_texto` | Leitura crua da memória do FS2004, para depuração |
 | `ler_offset` / `escrever_offset` | Acesso cru aos offsets do FSUIPC |
 
 ### Plano do dia num arquivo só
@@ -91,7 +100,7 @@ Cada aeroporto aceita pista e pontos: `"SVMI/9:MAR3 10.80 -67.80"`. O arquivo ge
 
 ## O projeto por trás
 
-Os ajustes nascem de uma volta ao mundo no FS2004, perna por perna. O diário, as regras da rota e o que cada teste ensinou estão em [VOLTA_AO_MUNDO.md](VOLTA_AO_MUNDO.md).
+Os ajustes nascem de uma volta ao mundo no FS2004, perna por perna. O diário da viagem e as regras da rota estão em [VOLTA_AO_MUNDO.md](VOLTA_AO_MUNDO.md). O que cada teste ensinou está em [APRENDIZADOS.md](APRENDIZADOS.md).
 
 ## Jeitos de pousar
 
@@ -111,7 +120,7 @@ A cabeceira (latitude, longitude, rumo verdadeiro, elevação e comprimento) tem
 
 ### Lendo o `r5.csv`
 
-A ponte não abre o `r5.csv` sozinha: o Claude, ou você, procura a pista no arquivo e passa os valores para a ferramenta. Colunas usadas:
+As ferramentas com nome de aeroporto (`pousar_em`, `decolar_da_pista`, `chegada`, `taxi_mapa`) abrem sozinhas o `r5.csv`, o `t5.csv` e o `f5.csv` na pasta do simulador. As outras recebem os valores de quem chama. Colunas usadas:
 
 | Coluna | Conteúdo |
 |---|---|
@@ -135,6 +144,18 @@ Se o piloto automático cair durante o pouso:
 - **2ª vez:** entende que foi de propósito e devolve o comando ao piloto.
 
 Para acompanhar, chame `pousar_situacao` com `esperar_s`: ela segura a resposta e volta na hora se a fase mudar ou o AP cair.
+
+## Rádio e voo por instrumentos
+
+O FSUIPC não mostra o que o controle fala. A ponte lê a janela do controle direto na memória do `fs9.exe`, só leitura, e responde pela tecla do menu, como uma pessoa faria.
+
+1. Carregue um plano IFR no FS2004 (`plano_do_dia.py` com `IFR:28000` faz um) e deixe a janela do controle aberta.
+2. `radio_vigiar(obedecer_ifr=true, destino="SBSV")`, `radio_pedir("ifr")`, `radio_pedir("taxi")`, `taxi_mapa`, `radio_pedir("decolagem")`.
+3. No ar, o vigia cumpre os vetores e troca de setor sozinho. Velocidade, trem, flaps e a entrada na final (`pousar_em`) são de quem chama.
+
+Se a torre mandar arremeter com o vigia ligado, o `pousar` arremete. Isso só foi testado na bancada.
+
+Enquanto a ponte roda, ela também canta na tela do simulador ("No ar", "1000 pes", "TREM EM CIMA"), mesmo com uma pessoa pilotando.
 
 ## Por que esses números
 
@@ -169,10 +190,12 @@ O mesmo trecho Recife → Campina Grande, com o mesmo Learjet, antes e depois:
 
 ## Testes sem o simulador
 
-`python testes/simulador.py` roda pouso, rota, táxi e decolagem num avião simplificado, sem Windows nem FS2004. São 62 casos: pouso com vento, rajada, painel em Mach, chegada alta ou torta, queda do piloto automático, spoiler aberto e pista em outra altura; nível do mar; rota com vento em até 16x; táxi pela pista e pelas taxiways, avião na frente, alinhamento, decolagem torta, compensador esquecido, motor fraco e ar ralo. A física é grosseira: serve para pegar erro de lógica, não para calibrar pouso.
+`python testes/simulador.py` roda pouso, rota, táxi e decolagem num avião simplificado, sem Windows nem FS2004. São 93 casos; 15 deles, os de táxi pelo mapa, só rodam se você copiar os seus `r5.csv`, `t5.csv` e `f5.csv` para `testes/mapa`. Os outros 78 rodam direto. Tem rádio e IFR com um controle de mentira, pouso com vento, rajada, painel em Mach, chegada alta ou torta, queda do piloto automático, spoiler aberto e pista em outra altura; nível do mar; rota com vento em até 16x; táxi pela pista e pelas taxiways, avião na frente, alinhamento, decolagem torta, compensador esquecido, motor fraco e ar ralo. A física é grosseira: serve para pegar erro de lógica, não para calibrar pouso.
 
 ## Cuidados
 
+- **Só passaram na bancada, ainda não no FS2004:** arremeter por ordem da torre, o aviso de velocidade do simulador trocada e o reverso pedido de novo depois de um quique.
+- O voo por instrumentos completo foi feito em duas pernas (Recife → Salvador → Belo Horizonte). O controle do FS2004 às vezes manda descer perto de morro: confira a altura do terreno.
 - Não cancele o pouso abaixo de 100 ft: na fase final o cancelamento zera as manetes. Deixe terminar ou assuma antes.
 - `taxiar` só anda em cima da pista e não enxerga outros aviões. `taxiar_rota` espera quem está na frente, na mesma linha, mas não desvia de quem vem de frente e não confere se há avião na final antes de entrar na pista.
 - `taxiar` e `decolar` foram usadas em mais de 15 aeroportos no FS2004, só com o Learjet 45. O táxi parou sempre a menos de 1 m do eixo, mas em pista estreita (Melilla, 23 m) passou uns 2 m da beirada na meia-volta. A primeira decolagem, em Florianópolis, tombou depois de sair do chão; corrigida, não aconteceu de novo.
